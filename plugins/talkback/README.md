@@ -18,10 +18,11 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 
 | When | What happens |
 |---|---|
-| Claude's main turn ends (`turn.complete`) | The final answer becomes one or two spoken sentences and is read aloud. Subagent turns, interrupted turns and unattended runs (scheduled tasks, `claude -p`, SDK) stay silent. |
+| Claude's main turn ends (`turn.complete`) | The final answer becomes one or two spoken sentences and is read aloud. Interrupted turns and unattended runs (scheduled tasks, `claude -p`, SDK) stay silent, and so do subagents unless `subagents` is on. |
 | `summary smart` (default) | One Haiku call per recap does it all: summarizes the answer, says it to you directly in the first person, and writes it in your `language` when one is set. Outcome first, no code, paths or URLs, and any question to you kept at the end. If the call fails, it falls back to `quick`. |
 | `summary quick` | No model call: the answer's first sentences as written, with markdown, code, links and paths removed. No translation, no rewording. |
 | `language` set to a locale | The Haiku call writes the recap in that language, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) it stays in the answer's language. |
+| A subagent finishes, with `subagents on` | Its report becomes one spoken line, such as "The find the login code agent finished: it's in the auth module". Several finishing together are spoken one after another, and the main answer's recap cuts in. Agents a plugin started (reviews, classifiers) stay silent. |
 | You send a new prompt | Any recap still being spoken stops. |
 | Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
 
@@ -40,6 +41,7 @@ Settings are kept in the mod's own store, so they apply to every session.
 | `/talkback length short\|normal\|detailed` | About 8, 15 or 30 seconds of speech |
 | `/talkback summary smart\|quick` | One Haiku call (summary, speaking to you, your language), or first sentences as written with no model call |
 | `/talkback after 30` | Speak only when the turn took 30 seconds or more (`0` = every answer) |
+| `/talkback subagents on\|off` | Also speak when a subagent finishes (off by default) |
 | `/talkback alerts on\|off` | The permission alert |
 
 ## The voice
@@ -80,4 +82,4 @@ Translation happens in the same Haiku call as the summary, so a language costs n
 
 ## Cost
 
-`summary smart` makes one Haiku request per spoken recap, short answers included, a few hundred tokens and about a second before it speaks. It counts toward the session's usage. `summary quick` makes no model calls.
+`summary smart` makes one Haiku request per spoken recap (each subagent's too, with `subagents on`), short answers included, a few hundred tokens and about a second before it speaks. It counts toward the session's usage. `summary quick` makes no model calls.
