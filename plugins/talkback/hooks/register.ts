@@ -4,9 +4,11 @@ import type { EngineInterface, Register } from 'claude-code'
 //
 // How it works:
 //   turn.complete (main loop only) -> make a short spoken version of the answer
-//     -> $.audio.speak: macOS `say` with no voice named, so it always speaks
-//        with the system voice set in Accessibility > Spoken Content (a Siri
-//        voice works there, though no app can pick one by name).
+//     -> hooks/speak.js through osascript: the system speech API with the voice
+//        set in Accessibility > Spoken Content for the text's language (Siri
+//        voices included). `say` cannot do that: it has its own default voice
+//        and no Siri voices. Where the script cannot run (not a Mac, or it
+//        fails), $.audio.speak speaks instead, with its default voice.
 //   The spoken version comes from a small Haiku call that rewrites the answer
 //   as one or two spoken sentences ("smart"), or, with "quick" or when that
 //   call fails, from the answer's first sentences with markdown, code, links
@@ -73,13 +75,38 @@ function stop(): void {
   speaking = undefined
 }
 
-// No voice is ever named: the system voice speaks, whatever it is set to.
+const SPEAK_SCRIPT = 'hooks/speak.js'
+
+// Speaks with the Spoken Content voice for the text's language (see speak.js).
+// Resolves true once spoken or cut off, false when the script could not speak,
+// so the caller falls back to $.audio.speak.
+async function speakWithSpokenContentVoice($: $, text: string, signal: AbortSignal): Promise<boolean> {
+  const child = $.process.spawn({ argv: ['osascript', '-l', 'JavaScript', `${$.plugin.root}/${SPEAK_SCRIPT}`, text] })
+  const kill = () => void child.return(undefined as never).catch(() => {})
+  signal.addEventListener('abort', kill, { once: true })
+  try {
+    let output = ''
+    for await (const { text: piece } of child) output += piece
+    if (signal.aborted) return true
+    const { code } = await child.result
+    $.ui.log(`talkback: spoke (${output.trim()}), exit ${code}`, { to: 'debug' })
+    return code === 0
+  } catch (error) {
+    if (signal.aborted) return true
+    $.ui.log(`talkback: speak.js could not run: ${String(error)}`, { to: 'debug' })
+    return false
+  } finally {
+    signal.removeEventListener('abort', kill)
+  }
+}
+
 async function say($: $, text: string): Promise<void> {
   stop()
   const control = new AbortController()
   speaking = control
   try {
-    await $.audio.speak(text, { signal: control.signal })
+    const hasSpoken = await speakWithSpokenContentVoice($, text, control.signal)
+    if (!hasSpoken && !control.signal.aborted) await $.audio.speak(text, { signal: control.signal })
   } catch (error) {
     if (!control.signal.aborted) $.ui.log(`talkback: could not speak: ${String(error)}`, { to: 'debug' })
   } finally {
@@ -158,7 +185,7 @@ async function recap($: $, answer: string, durationMs: number): Promise<void> {
 function describe(s: Settings): string {
   return [
     `Talkback is ${s.isOn ? 'ON' : 'OFF'}.`,
-    `  voice    the Mac's system voice (System Settings > Accessibility > Spoken Content)`,
+    `  voice    the Spoken Content voice for each language (System Settings > Accessibility > Spoken Content)`,
     `  length   ${s.length}`,
     `  summary  ${s.summary}${s.summary === 'smart' ? ' (Haiku rewrites the answer for speech)' : ' (first sentences, no model call)'}`,
     `  after    ${s.minSeconds === 0 ? 'every answer' : `only turns of ${s.minSeconds}s or longer`}`,

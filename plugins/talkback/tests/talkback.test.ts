@@ -2,6 +2,66 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { firstSentences, plain } from '../hooks/register'
 
+type On = Parameters<Parameters<typeof test>[1]>[1]
+
+// As on a host where osascript cannot start: talkback falls back to $.audio.speak.
+function noSpeakScript(on: On): void {
+  on('process.spawn', async function* () {
+    throw new Error('osascript: not found')
+  })
+  on('ui.log', () => ({ value: undefined }))
+}
+
+// As on a Mac: records each text speak.js is asked to say.
+function speakScript(on: On, spoken: string[], code = 0): void {
+  on('process.spawn', async function* (_, e) {
+    expect(e.argv.slice(0, 3)).toEqual(['osascript', '-l', 'JavaScript'])
+    expect(e.argv[3].endsWith('hooks/speak.js')).toBe(true)
+    spoken.push(e.argv[4])
+    yield { stream: 'stdout', text: 'es com.apple.siri.natural.Carmen\n' }
+    return { value: { code, signal: null } }
+  })
+  on('ui.log', () => ({ value: undefined }))
+}
+
+test('on a Mac it speaks through speak.js, the Spoken Content voice, not $.audio.speak', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const scripted: string[] = []
+  const said: string[] = []
+  speakScript(on, scripted)
+  on('audio.speak', (_, e) => {
+    said.push(e.text)
+    return { value: { via: 'system' } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'Listo, ya funciona.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(scripted).toEqual(['Listo, ya funciona.'])
+  expect(said).toEqual([])
+})
+
+test('when speak.js fails, $.audio.speak says it instead', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const scripted: string[] = []
+  const said: string[] = []
+  speakScript(on, scripted, 1)
+  on('audio.speak', (_, e) => {
+    said.push(e.text)
+    return { value: { via: 'system' } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(scripted).toEqual(['Done.'])
+  expect(said).toEqual(['Done.'])
+})
+
 test('markdown becomes plain speakable sentences', async () => {
   const md = [
     '## Done',
@@ -30,6 +90,7 @@ test('a short answer is spoken at the end of a main-loop turn, not a subagent on
   mock.store(on)
   mock.env(on, { CLAUDE_CODE_SESSION_ATTENDED: '1', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
   const spoken: string[] = []
+  noSpeakScript(on)
   on('audio.speak', (_, e) => {
     spoken.push(e.text)
     return { value: { via: 'system' } }
@@ -47,6 +108,7 @@ test('/talkback off silences it, and settings persist in the store', async ($, o
   mock.store(on)
   mock.env(on, {})
   const spoken: string[] = []
+  noSpeakScript(on)
   on('audio.speak', (_, e) => {
     spoken.push(e.text)
     return { value: { via: 'system' } }
@@ -73,6 +135,7 @@ test('unattended runs never speak', async ($, on) => {
   mock.store(on)
   mock.env(on, { CLAUDE_CODE_SESSION_ATTENDED: '0' })
   const spoken: string[] = []
+  noSpeakScript(on)
   on('audio.speak', (_, e) => {
     spoken.push(e.text)
     return { value: { via: 'system' } }
@@ -91,6 +154,7 @@ test('a long answer is rewritten for speech by Haiku, and falls back to first se
   const spoken: string[] = []
   const asked: string[] = []
   let isModelUp = true
+  noSpeakScript(on)
   on('audio.speak', (_, e) => {
     spoken.push(e.text)
     return { value: { via: 'system' } }
@@ -117,11 +181,12 @@ test('a long answer is rewritten for speech by Haiku, and falls back to first se
   expect(spoken[1].length).toBeLessThan(300)
 })
 
-test('it never names a voice, so the system voice (Siri, if chosen) always speaks', async ($, on) => {
+test('the fallback never names a voice, and /talkback has no voice setting', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on, { 'settings-1': { isOn: true, voice: 'Fred' } }) // a voice an earlier version stored
   mock.env(on, {})
   const voices: (string | undefined)[] = []
+  noSpeakScript(on)
   on('audio.speak', (_, e) => {
     voices.push(e.voice)
     return { value: { via: 'system' } }
