@@ -20,8 +20,8 @@
     {
       "name": "talkback",
       "source": "./plugins/talkback",
-      "version": "0.2.0",
-      "description": "Talkback: Claude says a short spoken recap out loud when it finishes a turn, in your Mac's system voice (a Siri voice works), and stops when you type. /talkback on|off|test|stop|length|summary|after."
+      "version": "0.3.0",
+      "description": "Talkback: Claude says a short spoken recap out loud when it finishes a turn, in your Spoken Content voice (Siri voices work) and in the language you pick, and stops when you type. /talkback on|off|test|stop|language|length|summary|after."
     }
   ]
 }
