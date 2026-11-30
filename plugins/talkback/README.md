@@ -21,6 +21,7 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 | Claude's main turn ends (`turn.complete`) | The final answer becomes one or two spoken sentences and is read aloud. Subagent turns, interrupted turns and unattended runs (scheduled tasks, `claude -p`, SDK) stay silent. |
 | `summary smart` (default) | A small Haiku call rewrites the answer as speech: outcome first, no code, paths or URLs, and any question to you kept at the end. Short plain answers skip the call. If the call fails, it falls back to `quick`. |
 | `summary quick` | No model call: the answer's first sentences, with markdown, code, links and paths removed. |
+| `language` set to a locale | Haiku writes the recap in that language, in either summary mode, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) nothing is translated. |
 | You send a new prompt | Any recap still being spoken stops. |
 | Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
 
@@ -33,7 +34,8 @@ Settings are kept in the mod's own store, so they apply to every session.
 | `/talkback` or `/talkback status` | Shows the settings |
 | `/talkback on` / `off` / `toggle` | Master switch |
 | `/talkback stop` | Stops speaking right now (works mid-turn) |
-| `/talkback test` | Speaks a test line |
+| `/talkback test` | Speaks a test line (in your language, when one is set) |
+| `/talkback language es-ES` / `auto` | The language you hear: a locale such as `es-ES`, `es-MX`, `de`, `pt-BR`, or `auto` for the answer's own language |
 | `/talkback length short\|normal\|detailed` | About 8, 15 or 30 seconds of speech |
 | `/talkback summary smart\|quick` | Haiku rewrite, or first sentences with no model call |
 | `/talkback after 30` | Speak only when the turn took 30 seconds or more (`0` = every answer) |
@@ -47,6 +49,20 @@ To set a voice per language: in Spoken Content, open the **System voice** menu, 
 
 There is no voice setting in talkback itself. How it works: `hooks/speak.js` runs through `osascript -l JavaScript` and asks the system speech API (`AVSpeechSynthesizer`) for the language's voice. macOS `say` is not used because it ignores Spoken Content and cannot use Siri voices. Where the script cannot run (not a Mac), talkback falls back to the mod API's `$.audio.speak` and its default voice.
 
+## Language
+
+By default (`/talkback language auto`) a recap is spoken in the language Claude answered in. To always hear one language, set a locale:
+
+```
+/talkback language es-ES
+```
+
+Now even an English answer is spoken in Spanish: Haiku writes the recap in Spanish, and talkback hands `es-ES` to the speech API, so you hear your Spoken Content voice for Spanish (Spain). Give the region when it matters: `es-MX` speaks with a Mexican voice, `es` or `es-ES` with a voice from Spain. Pick a good voice for that language in Spoken Content (above), or the Mac's basic voice for it reads the recap.
+
+This changes only what you hear. The written reply stays in the language Claude wrote it in; to have Claude itself answer in Spanish, set `"language": "spanish"` in your Claude Code settings.
+
+With a language set, every recap makes a Haiku call, `summary quick` included (there it only translates the first sentences). If the call fails, the recap is spoken untranslated, with the voice for the language it is in.
+
 ## Cost
 
-`summary smart` makes one Haiku request per spoken recap, a few hundred tokens. It counts toward the session's usage. Use `summary quick` for no model calls.
+`summary smart` makes one Haiku request per spoken recap, a few hundred tokens. It counts toward the session's usage. Use `summary quick` with `language auto` for no model calls.

@@ -1,6 +1,10 @@
 // Speaks a text aloud with the Mac's Spoken Content voice for the text's language.
 //
-//   osascript -l JavaScript speak.js "<text>"
+//   osascript -l JavaScript speak.js "<text>" [locale]
+//
+// With a locale (es-ES, de, pt-BR: the language talkback translated the text
+// into), that language's voice speaks; without one, the text's language is
+// detected.
 //
 // Why not `say`: `say` uses its own default voice and cannot use Siri voices,
 // so it ignores System Settings > Accessibility > Spoken Content. The system
@@ -28,7 +32,7 @@ function run(argv) {
   const text = (argv[0] || '').trim()
   if (text === '') return 'nothing to say'
 
-  const language = languageOf(text)
+  const language = (argv[1] || '').trim() || languageOf(text)
   const utterance = $.AVSpeechUtterance.speechUtteranceWithString(text)
   const voice = $.AVSpeechSynthesisVoice.voiceWithLanguage(language)
   if (!voice.isNil()) utterance.voice = voice
