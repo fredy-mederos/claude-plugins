@@ -226,7 +226,7 @@ test('/talkback language sets a locale, refuses a non-locale, and auto turns tra
   mock.env(on, {})
   const set = await $.command.run({ command: 'talkback', args: 'language es_es' })
   expect(set.text).toContain('Spanish')
-  expect(set.text).toContain('(es-ES), Haiku translates every recap')
+  expect(set.text).toContain('(es-ES), Haiku speaks every recap in it')
   const bad = await $.command.run({ command: 'talkback', args: 'language spanish' })
   expect(bad.text).toContain("isn't a locale")
   const still = await $.command.run({ command: 'talkback', args: 'language' })
@@ -235,72 +235,105 @@ test('/talkback language sets a locale, refuses a non-locale, and auto turns tra
   expect(auto.text).toContain('auto (each recap in the answer')
 })
 
-test('with a language set, an English answer is spoken in that language, with its locale', async ($, on) => {
+// Haiku as the tests need it: records each request's system prompt and answers `text`.
+function haiku(on: On, systems: string[], text = "Yes, this is doable.", isUp: () => boolean = () => true): void {
+  on('model.complete', (_, e) => {
+    systems.push(e.system ?? '')
+    return {
+      value: isUp()
+        ? { isAnswered: true, text, usage: USAGE_0 }
+        : { isAnswered: false, reason: 'empty-reply', usage: USAGE_0 },
+    }
+  })
+}
+
+test('every recap is one Haiku call that speaks to you directly, short answers included', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const calls: string[][] = []
+  const systems: string[] = []
+  speakScriptArgs(on, calls)
+  haiku(on, systems)
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'I told Fredy this was doable.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(systems.length).toBe(1)
+  expect(systems[0]).toContain('Talk straight to the developer')
+  expect(systems[0]).toContain('I told Fredy this is doable')
+  expect(systems[0]).toContain("Speak in the reply's own language.")
+  expect(calls).toEqual([['Yes, this is doable.']]) // auto: no locale, speak.js detects it
+})
+
+test('with a language set, the same one call writes the recap in that language, and the locale picks the voice', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on, { 'settings-1': { isOn: true, language: 'es-ES' } })
   mock.env(on, {})
   const calls: string[][] = []
   const systems: string[] = []
+  let isUp = true
   speakScriptArgs(on, calls)
-  on('model.complete', (_, e) => {
-    systems.push(e.system ?? '')
-    return { value: { isAnswered: true, text: 'He arreglado el fallo del inicio de sesión.', usage: USAGE_0 } }
-  })
+  haiku(on, systems, 'Sí, se puede hacer.', () => isUp)
   on('turn.complete', () => ({ text: '' }))
 
-  // Long: the smart summary, told to speak Spanish.
-  const long = 'Fixed the login crash. ' + 'More detail about what changed. '.repeat(15)
-  await $.turn.complete({ answer: long, durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.turn.complete({ answer: 'I told the user it is doable.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(10)
-  // Short: no rewrite, but still translated.
+  isUp = false
   await $.turn.complete({ answer: 'All tests pass.', durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
   await clock.advance(10)
 
+  expect(systems.length).toBe(2)
   expect(systems[0]).toMatch(/Speak in .*Spanish.* \(es-ES\), translating the reply/)
-  expect(systems[1]).toMatch(/Translate the text into .*Spanish.* \(es-ES\)/)
-  expect(calls).toEqual([
-    ['He arreglado el fallo del inicio de sesión.', 'es-ES'],
-    ['He arreglado el fallo del inicio de sesión.', 'es-ES'],
-  ])
+  expect(systems[0]).toContain('Talk straight to the developer')
+  // The second call failed: the answer as written, with no locale.
+  expect(calls).toEqual([['Sí, se puede hacer.', 'es-ES'], ['All tests pass.']])
 })
 
-test('quick mode with a language translates the first sentences; a failed call speaks them untranslated with no locale', async ($, on) => {
+test('quick mode never calls the model, even with a language set', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on, { 'settings-1': { isOn: true, language: 'de', summary: 'quick' } })
   mock.env(on, {})
   const calls: string[][] = []
-  let isModelUp = true
+  const systems: string[] = []
   speakScriptArgs(on, calls)
-  on('model.complete', () => ({
-    value: isModelUp
-      ? { isAnswered: true, text: 'Alle Tests laufen.', usage: USAGE_0 }
-      : { isAnswered: false, reason: 'empty-reply', usage: USAGE_0 },
-  }))
+  haiku(on, systems)
   on('turn.complete', () => ({ text: '' }))
 
-  await $.turn.complete({ answer: 'All tests pass.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.turn.complete({ answer: 'I told the user **all tests** pass.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(10)
-  isModelUp = false
-  await $.turn.complete({ answer: 'All tests pass.', durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
+  const test1 = await $.command.run({ command: 'talkback', args: 'test' })
+  expect(test1.text).toContain('German')
   await clock.advance(10)
-  expect(calls).toEqual([['Alle Tests laufen.', 'de'], ['All tests pass.']])
+  expect(systems).toEqual([])
+  expect(calls[0]).toEqual(['I told the user all tests pass.'])
+  expect(calls[1]).toEqual(['Talkback is working. I will say a short recap like this when I finish.'])
+  const status = await $.command.run({ command: 'talkback', args: 'status' })
+  expect(status.text).toContain('no model call, no translation')
 })
 
-test('auto never calls the model for a short answer and sends no locale', async ($, on) => {
+test('/talkback test speaks in your language, asking Haiku once per language', async ($, on) => {
   const clock = mock.clock(on)
-  mock.store(on)
+  mock.store(on, { 'settings-1': { isOn: true, language: 'es-MX' } })
   mock.env(on, {})
   const calls: string[][] = []
-  let modelCalls = 0
+  const systems: string[] = []
   speakScriptArgs(on, calls)
-  on('model.complete', () => {
-    modelCalls++
-    return { value: { isAnswered: true, text: 'x', usage: USAGE_0 } }
-  })
-  on('turn.complete', () => ({ text: '' }))
+  haiku(on, systems, 'Talkback ya funciona.')
 
-  await $.turn.complete({ answer: 'Listo, ya funciona.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.command.run({ command: 'talkback', args: 'test' })
   await clock.advance(10)
-  expect(modelCalls).toBe(0)
-  expect(calls).toEqual([['Listo, ya funciona.']])
+  await $.command.run({ command: 'talkback', args: 'test' })
+  await clock.advance(10)
+  expect(systems.length).toBe(1)
+  expect(calls).toEqual([['Talkback ya funciona.', 'es-MX'], ['Talkback ya funciona.', 'es-MX']])
+})
+
+test('the old perspective and name commands are gone', async ($, on) => {
+  mock.store(on)
+  mock.env(on, {})
+  for (const args of ['perspective as-is', 'name Fredy']) {
+    const r = await $.command.run({ command: 'talkback', args })
+    expect(r.text).toContain('Usage')
+  }
 })
