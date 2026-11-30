@@ -2,17 +2,17 @@
 
 When Claude finishes a turn, it says a short spoken recap out loud with your Mac's built-in voice, so you can look away while it works and hear when it's done. It also speaks a one-line alert when Claude is waiting for your permission.
 
-Nothing to install: it uses macOS `say` through the mod API (`$.audio.speak`), always with the Mac's **system voice**. It works in the Claude desktop app's Code tab and in the terminal.
+Nothing to install: on a Mac it speaks with the **Spoken Content voice** you picked for the language of each recap (Siri voices included), through the system speech API. It works in the Claude desktop app's Code tab and in the terminal.
 
 ## Install
 
 From a shell:
 
 ```bash
-claude plugin install talkback --marketplace fredy-mederos/claude-themes
+claude plugin install talkback --marketplace fredy-mederos/claude-plugins
 ```
 
-In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `fredy-mederos/claude-themes`, then **Add plugin**. Then set your voice (below) and run `/talkback test`.
+In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `fredy-mederos/claude-plugins`, then **Add plugin**. Then set your voice (below) and run `/talkback test`.
 
 ## How it works
 
@@ -41,7 +41,11 @@ Settings are kept in the mod's own store, so they apply to every session.
 
 ## The voice
 
-There is no voice setting in talkback on purpose: it always speaks with the system voice, set in System Settings → Accessibility → Spoken Content → System voice. Pick a **Siri** voice there to hear Siri. Apps can't choose a Siri voice by name, but `say` with no voice given uses whatever the system voice is.
+Talkback detects the language of each recap and speaks it with the voice set for that language in System Settings → Accessibility → Spoken Content → System voice. Siri voices work: a Spanish recap with your Spanish Siri voice, an English one with your English Siri voice.
+
+To set a voice per language: in Spoken Content, open the **System voice** menu, pick **Manage Voices…** to download the Siri voice you want (for example an English one), then choose the language in **System voice** and pick that voice. A language with no voice chosen there speaks with the Mac's default voice for it.
+
+There is no voice setting in talkback itself. How it works: `hooks/speak.js` runs through `osascript -l JavaScript` and asks the system speech API (`AVSpeechSynthesizer`) for the language's voice. macOS `say` is not used because it ignores Spoken Content and cannot use Siri voices. Where the script cannot run (not a Mac), talkback falls back to the mod API's `$.audio.speak` and its default voice.
 
 ## Cost
 
