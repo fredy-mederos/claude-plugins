@@ -19,9 +19,9 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 | When | What happens |
 |---|---|
 | Claude's main turn ends (`turn.complete`) | The final answer becomes one or two spoken sentences and is read aloud. Subagent turns, interrupted turns and unattended runs (scheduled tasks, `claude -p`, SDK) stay silent. |
-| `summary smart` (default) | A small Haiku call rewrites the answer as speech: outcome first, no code, paths or URLs, and any question to you kept at the end. Short plain answers skip the call. If the call fails, it falls back to `quick`. |
-| `summary quick` | No model call: the answer's first sentences, with markdown, code, links and paths removed. |
-| `language` set to a locale | Haiku writes the recap in that language, in either summary mode, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) nothing is translated. |
+| `summary smart` (default) | One Haiku call per recap does it all: summarizes the answer, says it to you directly in the first person, and writes it in your `language` when one is set. Outcome first, no code, paths or URLs, and any question to you kept at the end. If the call fails, it falls back to `quick`. |
+| `summary quick` | No model call: the answer's first sentences as written, with markdown, code, links and paths removed. No translation, no rewording. |
+| `language` set to a locale | The Haiku call writes the recap in that language, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) it stays in the answer's language. |
 | You send a new prompt | Any recap still being spoken stops. |
 | Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
 
@@ -37,7 +37,7 @@ Settings are kept in the mod's own store, so they apply to every session.
 | `/talkback test` | Speaks a test line (in your language, when one is set) |
 | `/talkback language es-ES` / `auto` | The language you hear: a locale such as `es-ES`, `es-MX`, `de`, `pt-BR`, or `auto` for the answer's own language |
 | `/talkback length short\|normal\|detailed` | About 8, 15 or 30 seconds of speech |
-| `/talkback summary smart\|quick` | Haiku rewrite, or first sentences with no model call |
+| `/talkback summary smart\|quick` | One Haiku call (summary, speaking to you, your language), or first sentences as written with no model call |
 | `/talkback after 30` | Speak only when the turn took 30 seconds or more (`0` = every answer) |
 | `/talkback alerts on\|off` | The permission alert |
 
@@ -48,6 +48,10 @@ Talkback detects the language of each recap and speaks it with the voice set for
 To set a voice per language: in Spoken Content, open the **System voice** menu, pick **Manage Voices…** to download the Siri voice you want (for example an English one), then choose the language in **System voice** and pick that voice. A language with no voice chosen there speaks with the Mac's default voice for it.
 
 There is no voice setting in talkback itself. How it works: `hooks/speak.js` runs through `osascript -l JavaScript` and asks the system speech API (`AVSpeechSynthesizer`) for the language's voice. macOS `say` is not used because it ignores Spoken Content and cannot use Siri voices. Where the script cannot run (not a Mac), talkback falls back to the mod API's `$.audio.speak` and its default voice.
+
+## Speaking to you
+
+Sometimes an answer talks about you instead of to you: "I told the user it is doable", "I told Fredy this was doable", "He wants the tests fixed". The Haiku call is told that whoever the answer talks about or reports telling something to is the person listening, so it says it to you directly, as a teammate would: "Yes, it's doable". It does this on every recap, with no setting and nothing to set up: no names to configure, no words to match.
 
 ## Language
 
@@ -61,8 +65,8 @@ Now even an English answer is spoken in Spanish: Haiku writes the recap in Spani
 
 This changes only what you hear. The written reply stays in the language Claude wrote it in; to have Claude itself answer in Spanish, set `"language": "spanish"` in your Claude Code settings.
 
-With a language set, every recap makes a Haiku call, `summary quick` included (there it only translates the first sentences). If the call fails, the recap is spoken untranslated, with the voice for the language it is in.
+Translation happens in the same Haiku call as the summary, so a language costs nothing extra. `summary quick` makes no call, so it isn't translated. If the call fails, the recap is spoken as written, with the voice for the language it is in.
 
 ## Cost
 
-`summary smart` makes one Haiku request per spoken recap, a few hundred tokens. It counts toward the session's usage. Use `summary quick` with `language auto` for no model calls.
+`summary smart` makes one Haiku request per spoken recap, short answers included, a few hundred tokens and about a second before it speaks. It counts toward the session's usage. `summary quick` makes no model calls.
