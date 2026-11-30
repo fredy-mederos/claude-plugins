@@ -8,6 +8,14 @@ Animated themes for the Claude desktop app. Each theme is its own plugin in `the
 | --- | --- |
 | [Matrix Rain](themes/matrix-rain/) (`matrix-rain`) | Green code that drifts while idle, pours while Claude works, storms when it writes a lot, drops coloured streams on every tool call, has letters that change as they fall, and chimes when a reply ends. Over Claude's own background, in light or dark mode. |
 
+## Plugins
+
+| Plugin | What it does |
+| --- | --- |
+| [Talkback](plugins/talkback/) (`talkback`) | Claude says a short spoken recap out loud when it finishes a turn, in your Mac's system voice (pick a Siri voice in Spoken Content), and stops when you type. `/talkback on\|off\|test`. |
+
+Plugins install the same way as themes: swap in `talkback` below. A plugin isn't a theme, so it runs alongside whichever theme you have on.
+
 ## Install a theme
 
 At the prompt of a Claude Code terminal session:

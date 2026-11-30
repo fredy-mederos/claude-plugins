@@ -1,4 +1,6 @@
-# Claude themes
+# Claude themes and plugins
+
+Themes live in `themes/<name>/`, other plugins (like talkback) in `plugins/<name>/`. The rules below apply to both; read `plugins/<name>` where it says `themes/<name>`.
 
 ## Versions
 

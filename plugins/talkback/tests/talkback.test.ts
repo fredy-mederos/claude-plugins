@@ -1,0 +1,136 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import { firstSentences, plain } from '../hooks/register'
+
+test('markdown becomes plain speakable sentences', async () => {
+  const md = [
+    '## Done',
+    'Fixed the crash in [LoginView.swift](Sources/LoginView.swift:42) — the `token` was nil.',
+    '',
+    '- Added a guard',
+    '- Ran the tests: **all green** ✅',
+    '',
+    '```swift',
+    'guard let token else { return }',
+    '```',
+    'See https://example.com/pr/12 for the diff.',
+  ].join('\n')
+  const text = plain(md)
+  expect(text).not.toContain('```')
+  expect(text).not.toContain('https://')
+  expect(text).not.toContain('Sources/')
+  expect(text).not.toContain('**')
+  expect(text).toContain('Fixed the crash in the file')
+  expect(text).toContain('Added a guard.')
+  expect(firstSentences(text, 60)).toBe('Done. Fixed the crash in the file — the token was nil.')
+})
+
+test('a short answer is spoken at the end of a main-loop turn, not a subagent one', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { CLAUDE_CODE_SESSION_ATTENDED: '1', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
+  const spoken: string[] = []
+  on('audio.speak', (_, e) => {
+    spoken.push(e.text)
+    return { value: { via: 'system' } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'All **tests** pass now.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.turn.complete({ answer: 'Subagent report.', durationMs: 5000, isAborted: false, turnId: 't2', agentId: 'a1', reason: 'answer' })
+  await clock.advance(10)
+  expect(spoken).toEqual(['All tests pass now.'])
+})
+
+test('/talkback off silences it, and settings persist in the store', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const spoken: string[] = []
+  on('audio.speak', (_, e) => {
+    spoken.push(e.text)
+    return { value: { via: 'system' } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  const off = await $.command.run({ command: 'talkback', args: 'off' })
+  expect(off.text).toContain('OFF')
+  await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(spoken).toEqual([])
+
+  const after = await $.command.run({ command: 'talkback', args: 'after 30' })
+  expect(after.text).toContain('30s or longer')
+  await $.command.run({ command: 'talkback', args: 'on' })
+  await $.turn.complete({ answer: 'Quick one.', durationMs: 2000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await $.turn.complete({ answer: 'Long one.', durationMs: 45000, isAborted: false, turnId: 't3', reason: 'answer' })
+  await clock.advance(10)
+  expect(spoken).toEqual(['Long one.'])
+})
+
+test('unattended runs never speak', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { CLAUDE_CODE_SESSION_ATTENDED: '0' })
+  const spoken: string[] = []
+  on('audio.speak', (_, e) => {
+    spoken.push(e.text)
+    return { value: { via: 'system' } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'Scheduled job done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(spoken).toEqual([])
+})
+
+test('a long answer is rewritten for speech by Haiku, and falls back to first sentences if that fails', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const spoken: string[] = []
+  const asked: string[] = []
+  let isModelUp = true
+  on('audio.speak', (_, e) => {
+    spoken.push(e.text)
+    return { value: { via: 'system' } }
+  })
+  on('model.complete', (_, e) => {
+    asked.push(e.model)
+    return {
+      value: isModelUp
+        ? { isAnswered: true, text: 'I fixed the login crash and the tests pass.', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }
+        : { isAnswered: false, reason: 'empty-reply', usage: { input_tokens: 1, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+    }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  const long = 'Fixed the login crash. ' + 'More detail here about what changed and why it matters. '.repeat(12) + '\n```swift\nlet x = 1\n```'
+  await $.turn.complete({ answer: long, durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  isModelUp = false
+  await $.turn.complete({ answer: long, durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.advance(10)
+  expect(asked).toEqual(['haiku', 'haiku'])
+  expect(spoken[0]).toBe('I fixed the login crash and the tests pass.')
+  expect(spoken[1].startsWith('Fixed the login crash.')).toBe(true)
+  expect(spoken[1].length).toBeLessThan(300)
+})
+
+test('it never names a voice, so the system voice (Siri, if chosen) always speaks', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { 'settings-1': { isOn: true, voice: 'Fred' } }) // a voice an earlier version stored
+  mock.env(on, {})
+  const voices: (string | undefined)[] = []
+  on('audio.speak', (_, e) => {
+    voices.push(e.voice)
+    return { value: { via: 'system' } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  const unknown = await $.command.run({ command: 'talkback', args: 'voice Fred' })
+  expect(unknown.text).toContain('Usage')
+  expect(voices).toEqual([undefined])
+})
