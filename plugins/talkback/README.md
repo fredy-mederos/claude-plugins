@@ -35,6 +35,7 @@ Settings are kept in the mod's own store, so they apply to every session.
 | `/talkback on` / `off` / `toggle` | Master switch |
 | `/talkback stop` | Stops speaking right now (works mid-turn) |
 | `/talkback test` | Speaks a test line (in your language, when one is set) |
+| `/talkback name Fredy` / `auto` | Who Haiku is speaking to; `auto` is your Mac account's name |
 | `/talkback language es-ES` / `auto` | The language you hear: a locale such as `es-ES`, `es-MX`, `de`, `pt-BR`, or `auto` for the answer's own language |
 | `/talkback length short\|normal\|detailed` | About 8, 15 or 30 seconds of speech |
 | `/talkback summary smart\|quick` | One Haiku call (summary, speaking to you, your language), or first sentences as written with no model call |
@@ -51,7 +52,17 @@ There is no voice setting in talkback itself. How it works: `hooks/speak.js` run
 
 ## Speaking to you
 
-Sometimes an answer talks about you instead of to you: "I told the user it is doable", "I told Fredy this was doable", "He wants the tests fixed". The Haiku call is told that whoever the answer talks about or reports telling something to is the person listening, so it says it to you directly, as a teammate would: "Yes, it's doable". It does this on every recap, with no setting and nothing to set up: no names to configure, no words to match.
+Sometimes an answer talks about you instead of to you: "I told the user it is doable", "I told Fredy this was doable", "He wants the tests fixed". Every recap's Haiku call is told who is listening, by name, and that any mention of that name, "the user", "he", "she" or "they" means you. So it says it to you directly, as a teammate would: "Yes, it's doable", "I sent you the data".
+
+The name comes from your Mac account (the full name `id -F` prints), with nothing to set up. To check or change it:
+
+```
+/talkback name            # who Haiku thinks it is speaking to
+/talkback name Freddy     # use this name instead
+/talkback name auto       # back to your Mac account's name
+```
+
+Give the name Claude calls you by in its answers. Haiku also catches the first name on its own: "Fredy Mederos" covers "Fredy".
 
 ## Language
 
