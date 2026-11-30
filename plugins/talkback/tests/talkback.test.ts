@@ -247,21 +247,37 @@ function haiku(on: On, systems: string[], text = "Yes, this is doable.", isUp: (
   })
 }
 
+// The Mac account's full name, as `id -F` prints it.
+function account(on: On, runs: string[][], name: string | undefined): void {
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    return {
+      value: name === undefined
+        ? { exitCode: 1, stdout: '', stderr: 'no name', isStdoutTruncated: false, isStderrTruncated: false }
+        : { exitCode: 0, stdout: `${name}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }
+  })
+}
+
 test('every recap is one Haiku call that speaks to you directly, short answers included', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on)
   mock.env(on, {})
   const calls: string[][] = []
   const systems: string[] = []
+  const runs: string[][] = []
   speakScriptArgs(on, calls)
   haiku(on, systems)
+  account(on, runs, 'Fredy Mederos')
   on('turn.complete', () => ({ text: '' }))
 
   await $.turn.complete({ answer: 'I told Fredy this was doable.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(10)
   expect(systems.length).toBe(1)
   expect(systems[0]).toContain('Talk straight to the developer')
-  expect(systems[0]).toContain('I told Fredy this is doable')
+  expect(systems[0]).toContain('You are speaking to Fredy Mederos.')
+  expect(systems[0]).toContain('"I told Fredy it is doable" becomes "Yes, it\'s doable"')
+  expect(runs).toEqual([['id', '-F']])
   expect(systems[0]).toContain("Speak in the reply's own language.")
   expect(calls).toEqual([['Yes, this is doable.']]) // auto: no locale, speak.js detects it
 })
@@ -329,11 +345,53 @@ test('/talkback test speaks in your language, asking Haiku once per language', a
   expect(calls).toEqual([['Talkback ya funciona.', 'es-MX'], ['Talkback ya funciona.', 'es-MX']])
 })
 
-test('the old perspective and name commands are gone', async ($, on) => {
+test('the old perspective command is gone', async ($, on) => {
   mock.store(on)
   mock.env(on, {})
-  for (const args of ['perspective as-is', 'name Fredy']) {
-    const r = await $.command.run({ command: 'talkback', args })
-    expect(r.text).toContain('Usage')
-  }
+  const r = await $.command.run({ command: 'talkback', args: 'perspective as-is' })
+  expect(r.text).toContain('Usage')
+})
+
+test('/talkback name says who Haiku speaks to, and sets it', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const systems: string[] = []
+  const runs: string[][] = []
+  speakScriptArgs(on, [])
+  haiku(on, systems)
+  account(on, runs, 'Fredy Mederos')
+  on('turn.complete', () => ({ text: '' }))
+
+  const shown = await $.command.run({ command: 'talkback', args: 'name' })
+  expect(shown.text).toContain('speaking to Fredy Mederos (your Mac account')
+
+  const set = await $.command.run({ command: 'talkback', args: 'name  Freddy   M' })
+  expect(set.text).toContain('name     Freddy M')
+  const bad = await $.command.run({ command: 'talkback', args: 'name <script>' })
+  expect(bad.text).toContain('A name is letters')
+
+  await $.turn.complete({ answer: 'I sent Freddy the data.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(systems[0]).toContain('You are speaking to Freddy M.')
+  expect(systems[0]).toContain('as "Freddy" or "Freddy M"')
+
+  const auto = await $.command.run({ command: 'talkback', args: 'name auto' })
+  expect(auto.text).toContain("auto (your Mac account's name)")
+})
+
+test('with no name found, the prompt still says to speak to "you"', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const systems: string[] = []
+  speakScriptArgs(on, [])
+  haiku(on, systems)
+  account(on, [], undefined)
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'I told the user it works.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  expect(systems[0]).toContain('Talk straight to the developer')
+  expect(systems[0]).not.toContain('You are speaking to')
 })

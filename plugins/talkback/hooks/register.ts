@@ -18,6 +18,9 @@ import type { EngineInterface, Register } from 'claude-code'
 //   answer's own language. With "quick", or when the call fails, the answer's
 //   first sentences are read as written, markdown, code, links and paths taken
 //   out: no model call, no translation.
+//   The prompt names who is listening, so Haiku knows "Fredy" in the answer is
+//   the person it talks to: your Mac account's name (`id -F`), or the one set
+//   with /talkback name.
 //   prompt.submit stops any recap still being spoken, so typing cuts it off.
 //   classic.Notification speaks a one-line alert when Claude waits for a permission.
 //   /talkback turns it on and off and sets length, summary and the rest; the
@@ -34,6 +37,7 @@ type Settings = {
   minSeconds: number
   hasAlerts: boolean
   language: string // 'auto', or a BCP 47 locale such as 'es-ES'
+  name: string // 'auto' (the Mac account's full name), or the name set with /talkback name
 }
 
 // Change the key when the shape of Settings changes: values outlive reloads.
@@ -45,6 +49,7 @@ const DEFAULTS: Settings = {
   minSeconds: 0,
   hasAlerts: true,
   language: 'auto',
+  name: 'auto',
 }
 
 const LIMITS: Record<Length, { chars: number; words: string }> = {
@@ -86,9 +91,43 @@ function languageRule(language: string): string {
     : `Speak in ${languageName(language)} (${language}), translating the reply. Keep names of products and people as they are.`
 }
 
-const SYSTEM = (language: string) => `You turn a coding assistant's final written reply into what it would say out loud to the developer who asked, like a teammate on a quick call.
+export function isValidName(name: string): boolean {
+  return /^\p{L}[\p{L}\p{M} .'-]{0,59}$/u.test(name.trim())
+}
+
+// Who is listening, for the prompt: "Fredy Mederos" -> { full, first: "Fredy" }.
+export type Listener = { full: string; first: string }
+
+export function listenerFrom(name: string): Listener | undefined {
+  const full = name.trim().replace(/\s+/g, ' ')
+  if (!isValidName(full)) return undefined
+  return { full, first: full.split(' ')[0] }
+}
+
+// The Mac account's full name, read once per load of the mod.
+let accountName: Promise<Listener | undefined> | undefined
+
+async function listenerOf($: $, name: string): Promise<Listener | undefined> {
+  if (name !== 'auto') return listenerFrom(name)
+  accountName ??= $.process
+    .run(['id', '-F'], { timeoutMs: 3000 })
+    .then(r => (r.exitCode === 0 ? listenerFrom(r.stdout) : undefined))
+    .catch(() => undefined)
+  return accountName
+}
+
+function listenerRule(listener: Listener | undefined): string {
+  const generic = `- Talk straight to the developer: you are the assistant, speaking as "I", and the developer is "you". The reply may talk about the developer instead of to them, as "the user", by their name, or as "he", "she" or "they", or report what it told them ("I told the user this is doable"): say it to them directly instead ("Yes, this is doable").`
+  if (listener === undefined) return generic
+  const { full, first } = listener
+  const called = first === full ? `"${full}"` : `"${first}" or "${full}"`
+  return `${generic}
+- You are speaking to ${full}. Every mention of them in the reply, as ${called}, "the user", "the developer", "he", "she" or "they", means the person listening: say "you". Never call them by name and never talk about them in the third person. "I told ${first} it is doable" becomes "Yes, it's doable"; "I sent ${first} the data" becomes "I sent you the data"; "${first} wants the tests fixed" becomes "You wanted the tests fixed".`
+}
+
+const SYSTEM = (language: string, listener: Listener | undefined) => `You turn a coding assistant's final written reply into what it would say out loud to the developer who asked, like a teammate on a quick call.
 Rules:
-- Talk straight to the developer: you are the assistant, speaking as "I", and the developer is "you". The reply may talk about the developer instead of to them, as "the user", by their name, or as "he", "she" or "they", or report what it told them ("I told Fredy this is doable"): say it to them directly instead ("Yes, this is doable").
+${listenerRule(listener)}
 - Say the outcome first. ${languageRule(language)}
 - Plain spoken words only: no markdown, lists, code, emojis, file paths, URLs, commit hashes, ticket keys or long numbers. Name things in words ("the login screen", "the build script").
 - If the reply asks the developer a question or waits on a decision, end with that question.
@@ -203,7 +242,7 @@ async function toSpeech($: $, text: string, settings: Settings): Promise<Spoken 
   try {
     const reply = await $.model.complete({
       model: 'haiku',
-      system: SYSTEM(settings.language),
+      system: SYSTEM(settings.language, await listenerOf($, settings.name)),
       prompt: `Say this reply out loud in ${limit.words}.\n\n<reply>\n${text.slice(0, 12000)}\n</reply>`,
       maxTokens: 300,
       timeoutMs: 12000,
@@ -266,13 +305,14 @@ function describe(s: Settings): string {
     `  voice    the Spoken Content voice for each language (System Settings > Accessibility > Spoken Content)`,
     `  length   ${s.length}`,
     `  language ${describeLanguage(s.language)}`,
+    `  name     ${s.name === 'auto' ? "auto (your Mac account's name)" : s.name} (who Haiku knows it is speaking to)`,
     `  summary  ${s.summary}${s.summary === 'smart' ? ' (Haiku summarizes and speaks to you directly, in your language)' : ' (first sentences as written: no model call, no translation)'}`,
     `  after    ${s.minSeconds === 0 ? 'every answer' : `only turns of ${s.minSeconds}s or longer`}`,
     `  alerts   ${s.hasAlerts ? 'on' : 'off'} (speak when Claude waits for a permission)`,
   ].join('\n')
 }
 
-const USAGE = `Usage: /talkback [on | off | status | test | stop | language auto|LOCALE | length short|normal|detailed | summary smart|quick | after SECONDS | alerts on|off]`
+const USAGE = `Usage: /talkback [on | off | status | test | stop | language auto|LOCALE | name auto|NAME | length short|normal|detailed | summary smart|quick | after SECONDS | alerts on|off]`
 
 async function runCommand($: $, args: string): Promise<string> {
   const [word = 'status', ...rest] = args.trim().split(/\s+/).filter(Boolean)
@@ -309,6 +349,18 @@ async function runCommand($: $, args: string): Promise<string> {
       if (locale === undefined) return `"${value}" isn't a locale. Use auto, or a locale such as es-ES, de, fr-FR or pt-BR.`
       return describe(await save($, { language: locale }))
     }
+    case 'name': {
+      if (value === '') {
+        const { name } = await load($)
+        const listener = await listenerOf($, name)
+        return listener === undefined
+          ? 'No name found: Haiku speaks to "you" without knowing your name. Set it with /talkback name Fredy.'
+          : `Haiku knows it is speaking to ${listener.full}${name === 'auto' ? ' (your Mac account; set another with /talkback name NAME)' : ''}.`
+      }
+      if (lower === 'auto') return describe(await save($, { name: 'auto' }))
+      if (!isValidName(value)) return 'A name is letters, spaces, hyphens or apostrophes, 60 at most: /talkback name Fredy.'
+      return describe(await save($, { name: value.trim().replace(/\s+/g, ' ') }))
+    }
     case 'length':
       if (lower !== 'short' && lower !== 'normal' && lower !== 'detailed') return 'Length is short, normal or detailed.'
       return describe(await save($, { length: lower }))
@@ -333,7 +385,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'talkback',
       description: 'Spoken recaps when Claude finishes: on, off, test, stop, language, length, after',
-      argumentHint: '[on|off|status|test|stop|language auto|LOCALE|length L|summary S|after SEC|alerts on|off]',
+      argumentHint: '[on|off|status|test|stop|language auto|LOCALE|name auto|NAME|length L|summary S|after SEC|alerts on|off]',
       immediate: true,
     })
     return next(e)
