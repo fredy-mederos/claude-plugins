@@ -367,7 +367,7 @@ test('/talkback name says who Haiku speaks to, and sets it', async ($, on) => {
   expect(shown.text).toContain('speaking to Fredy Mederos (your Mac account')
 
   const set = await $.command.run({ command: 'talkback', args: 'name  Freddy   M' })
-  expect(set.text).toContain('name     Freddy M')
+  expect(set.text).toContain('name      Freddy M')
   const bad = await $.command.run({ command: 'talkback', args: 'name <script>' })
   expect(bad.text).toContain('A name is letters')
 
@@ -394,4 +394,85 @@ test('with no name found, the prompt still says to speak to "you"', async ($, on
   await clock.advance(10)
   expect(systems[0]).toContain('Talk straight to the developer')
   expect(systems[0]).not.toContain('You are speaking to')
+})
+
+// The agents the engine tracks, as $.agent.list answers them.
+function agents(on: On, list: { id: string; description: string; type: string; spawnedBy?: string }[]): void {
+  on('agent.list', () => ({ value: list.map(a => ({ status: 'completed', kind: 'local_agent', ...a })) as never }))
+}
+
+test('subagents are silent by default', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const calls: string[][] = []
+  const systems: string[] = []
+  speakScriptArgs(on, calls)
+  haiku(on, systems)
+  agents(on, [{ id: 'a1', description: 'Find the login code', type: 'Explore' }])
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'The login code is in auth.ts.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1' })
+  await clock.advance(10)
+  expect(systems).toEqual([])
+  expect(calls).toEqual([])
+  const status = await $.command.run({ command: 'talkback', args: 'status' })
+  expect(status.text).toContain('subagents off (only the main answer is spoken)')
+})
+
+test('with subagents on, each subagent says it finished and what it found, in turn', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const calls: string[][] = []
+  const prompts: string[] = []
+  speakScriptArgs(on, calls)
+  account(on, [], 'Fredy Mederos')
+  agents(on, [
+    { id: 'a1', description: 'Find the login code', type: 'Explore' },
+    { id: 'a2', description: 'Check the tests', type: 'general-purpose' },
+    { id: 'p1', description: 'Review the diff', type: 'general-purpose', spawnedBy: 'some-plugin' },
+  ])
+  let n = 0
+  on('model.complete', (_, e) => {
+    prompts.push(e.prompt)
+    n += 1
+    return { value: { isAnswered: true, text: `Agent ${n} finished.`, usage: USAGE_0 } }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  const set = await $.command.run({ command: 'talkback', args: 'subagents on' })
+  expect(set.text).toContain('subagents on (also speak when a subagent finishes)')
+
+  for (const agentId of ['a1', 'a2', 'p1']) {
+    await $.turn.complete({ answer: 'Found it in the auth module.', durationMs: 5000, isAborted: false, turnId: `t-${agentId}`, reason: 'answer', agentId })
+  }
+  await clock.advance(1000)
+
+  // The plugin's own agent stays silent; the two others are spoken one after the other.
+  expect(prompts.length).toBe(2)
+  expect(prompts[0]).toContain('a helper agent (its task: "Find the login code")')
+  expect(prompts[0]).toContain('Found it in the auth module.')
+  expect(prompts[1]).toContain('"Check the tests"')
+  expect(calls).toEqual([['Agent 1 finished.'], ['Agent 2 finished.']])
+
+  const off = await $.command.run({ command: 'talkback', args: 'subagents maybe' })
+  expect(off.text).toBe('Subagents is on or off.')
+})
+
+test('quick mode names the subagent with no model call', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { 'settings-1': { isOn: true, summary: 'quick', hasSubagents: true } })
+  mock.env(on, {})
+  const calls: string[][] = []
+  const systems: string[] = []
+  speakScriptArgs(on, calls)
+  haiku(on, systems)
+  agents(on, [{ id: 'a1', description: 'Find the login code', type: 'Explore' }])
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'It is in the auth module.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer', agentId: 'a1' })
+  await clock.advance(10)
+  expect(systems).toEqual([])
+  expect(calls).toEqual([['Subagent finished: Find the login code. It is in the auth module.']])
 })

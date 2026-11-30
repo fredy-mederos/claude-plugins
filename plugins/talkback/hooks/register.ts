@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 // talkback: Claude says a short recap out loud when it finishes a turn.
 //
 // How it works:
-//   turn.complete (main loop only) -> make a short spoken version of the answer
+//   turn.complete (main loop; subagents too when on) -> make a short spoken version of the answer
 //     -> hooks/speak.js through osascript: the system speech API with the voice
 //        set in Accessibility > Spoken Content for the text's language (Siri
 //        voices included). `say` cannot do that: it has its own default voice
@@ -21,6 +21,10 @@ import type { EngineInterface, Register } from 'claude-code'
 //   The prompt names who is listening, so Haiku knows "Fredy" in the answer is
 //   the person it talks to: your Mac account's name (`id -F`), or the one set
 //   with /talkback name.
+//   With /talkback subagents on, a subagent's turn end is spoken too ("The
+//   search agent finished: ..."), from its report, by the same one Haiku call.
+//   Those wait their turn instead of cutting each other off; the main answer's
+//   recap still cuts in. Agents a plugin started stay silent.
 //   prompt.submit stops any recap still being spoken, so typing cuts it off.
 //   classic.Notification speaks a one-line alert when Claude waits for a permission.
 //   /talkback turns it on and off and sets length, summary and the rest; the
@@ -38,6 +42,7 @@ type Settings = {
   hasAlerts: boolean
   language: string // 'auto', or a BCP 47 locale such as 'es-ES'
   name: string // 'auto' (the Mac account's full name), or the name set with /talkback name
+  hasSubagents: boolean // also speak when a subagent finishes
 }
 
 // Change the key when the shape of Settings changes: values outlive reloads.
@@ -50,6 +55,7 @@ const DEFAULTS: Settings = {
   hasAlerts: true,
   language: 'auto',
   name: 'auto',
+  hasSubagents: false,
 }
 
 const LIMITS: Record<Length, { chars: number; words: string }> = {
@@ -153,9 +159,25 @@ async function save($: $, change: Partial<Settings>): Promise<Settings> {
   return next
 }
 
+// Recaps waiting for the one being spoken (subagents), dropped by stop().
+let queue: Promise<void> = Promise.resolve()
+let generation = 0
+
 function stop(): void {
+  generation += 1
   speaking?.abort()
   speaking = undefined
+}
+
+// Speaks after whatever is being spoken or waiting now, unless stop() runs first.
+function sayInTurn($: $, spoken: Spoken): Promise<void> {
+  const mine = generation
+  const turn = queue.then(async () => {
+    while (speaking !== undefined && generation === mine) await new Promise(r => $.clock.after(200, () => r(undefined)))
+    if (generation === mine) await say($, spoken)
+  })
+  queue = turn.catch(() => {})
+  return turn
 }
 
 const SPEAK_SCRIPT = 'hooks/speak.js'
@@ -237,13 +259,16 @@ const fixedLines = new Map<string, Spoken>()
 
 // One Haiku call: the text summarized, said to you directly, in the chosen
 // language. undefined when the call fails or answers nothing.
-async function toSpeech($: $, text: string, settings: Settings): Promise<Spoken | undefined> {
+async function toSpeech($: $, text: string, settings: Settings, agent?: string): Promise<Spoken | undefined> {
   const limit = LIMITS[settings.length]
+  const ask = agent === undefined
+    ? `Say this reply out loud in ${limit.words}.`
+    : `This is not a reply to the developer but the report a helper agent (its task: "${agent}") just handed back to the assistant, which is still working. Tell the developer that agent finished and what it found, in ${limit.words}, starting with something like "The ${agent} agent finished".`
   try {
     const reply = await $.model.complete({
       model: 'haiku',
       system: SYSTEM(settings.language, await listenerOf($, settings.name)),
-      prompt: `Say this reply out loud in ${limit.words}.\n\n<reply>\n${text.slice(0, 12000)}\n</reply>`,
+      prompt: `${ask}\n\n<reply>\n${text.slice(0, 12000)}\n</reply>`,
       maxTokens: 300,
       timeoutMs: 12000,
     })
@@ -260,10 +285,13 @@ async function toSpeech($: $, text: string, settings: Settings): Promise<Spoken 
 // The answer as you hear it: Haiku's version ("smart"), or the first sentences
 // as written ("quick", and the fallback, with no locale so speak.js picks the
 // voice for the language they are really in).
-async function spokenVersion($: $, answer: string, settings: Settings): Promise<Spoken> {
-  const quick = { text: firstSentences(plain(answer), LIMITS[settings.length].chars) }
+async function spokenVersion($: $, answer: string, settings: Settings, agent?: string): Promise<Spoken> {
+  const chars = LIMITS[settings.length].chars
+  const quick = agent === undefined
+    ? { text: firstSentences(plain(answer), chars) }
+    : { text: firstSentences(`Subagent finished: ${plain(agent)}. ${plain(answer)}`, chars) }
   if (settings.summary === 'quick') return quick
-  return (await toSpeech($, answer, settings)) ?? quick
+  return (await toSpeech($, answer, settings, agent)) ?? quick
 }
 
 // A fixed line as you hear it: as written for auto, else in your language.
@@ -293,6 +321,21 @@ async function recap($: $, answer: string, durationMs: number): Promise<void> {
   if (spoken.text !== '') await say($, spoken)
 }
 
+// A subagent's report, when /talkback subagents is on. Its task's description
+// names it; an agent a plugin started (a review, a classifier) stays silent.
+async function subagentRecap($: $, agentId: string, answer: string, durationMs: number): Promise<void> {
+  const settings = await load($)
+  if (!settings.isOn || !settings.hasSubagents || answer.trim() === '') return
+  if (durationMs < settings.minSeconds * 1000) return
+  if (await isUnattended($)) return
+  const agents = await $.agent.list().catch(() => [])
+  const info = agents.find(a => a.id === agentId)
+  if (info?.spawnedBy !== undefined) return
+  const task = info?.description.trim() || info?.type || 'subagent'
+  const spoken = await spokenVersion($, answer, settings, task)
+  if (spoken.text !== '') await sayInTurn($, spoken)
+}
+
 function describeLanguage(language: string): string {
   return language === 'auto'
     ? "auto (each recap in the answer's own language, no translation)"
@@ -302,17 +345,18 @@ function describeLanguage(language: string): string {
 function describe(s: Settings): string {
   return [
     `Talkback is ${s.isOn ? 'ON' : 'OFF'}.`,
-    `  voice    the Spoken Content voice for each language (System Settings > Accessibility > Spoken Content)`,
-    `  length   ${s.length}`,
-    `  language ${describeLanguage(s.language)}`,
-    `  name     ${s.name === 'auto' ? "auto (your Mac account's name)" : s.name} (who Haiku knows it is speaking to)`,
-    `  summary  ${s.summary}${s.summary === 'smart' ? ' (Haiku summarizes and speaks to you directly, in your language)' : ' (first sentences as written: no model call, no translation)'}`,
-    `  after    ${s.minSeconds === 0 ? 'every answer' : `only turns of ${s.minSeconds}s or longer`}`,
-    `  alerts   ${s.hasAlerts ? 'on' : 'off'} (speak when Claude waits for a permission)`,
+    `  voice     the Spoken Content voice for each language (System Settings > Accessibility > Spoken Content)`,
+    `  length    ${s.length}`,
+    `  language  ${describeLanguage(s.language)}`,
+    `  name      ${s.name === 'auto' ? "auto (your Mac account's name)" : s.name} (who Haiku knows it is speaking to)`,
+    `  summary   ${s.summary}${s.summary === 'smart' ? ' (Haiku summarizes and speaks to you directly, in your language)' : ' (first sentences as written: no model call, no translation)'}`,
+    `  after     ${s.minSeconds === 0 ? 'every answer' : `only turns of ${s.minSeconds}s or longer`}`,
+    `  subagents ${s.hasSubagents ? 'on (also speak when a subagent finishes)' : 'off (only the main answer is spoken)'}`,
+    `  alerts    ${s.hasAlerts ? 'on' : 'off'} (speak when Claude waits for a permission)`,
   ].join('\n')
 }
 
-const USAGE = `Usage: /talkback [on | off | status | test | stop | language auto|LOCALE | name auto|NAME | length short|normal|detailed | summary smart|quick | after SECONDS | alerts on|off]`
+const USAGE = `Usage: /talkback [on | off | status | test | stop | language auto|LOCALE | name auto|NAME | length short|normal|detailed | summary smart|quick | after SECONDS | subagents on|off | alerts on|off]`
 
 async function runCommand($: $, args: string): Promise<string> {
   const [word = 'status', ...rest] = args.trim().split(/\s+/).filter(Boolean)
@@ -372,6 +416,9 @@ async function runCommand($: $, args: string): Promise<string> {
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) return 'After takes whole seconds, 0 to 3600 (0 = every answer).'
       return describe(await save($, { minSeconds: seconds }))
     }
+    case 'subagents':
+      if (lower !== 'on' && lower !== 'off') return 'Subagents is on or off.'
+      return describe(await save($, { hasSubagents: lower === 'on' }))
     case 'alerts':
       if (lower !== 'on' && lower !== 'off') return 'Alerts is on or off.'
       return describe(await save($, { hasAlerts: lower === 'on' }))
@@ -385,7 +432,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'talkback',
       description: 'Spoken recaps when Claude finishes: on, off, test, stop, language, length, after',
-      argumentHint: '[on|off|status|test|stop|language auto|LOCALE|name auto|NAME|length L|summary S|after SEC|alerts on|off]',
+      argumentHint: '[on|off|status|test|stop|language auto|LOCALE|name auto|NAME|length L|summary S|after SEC|subagents on|off|alerts on|off]',
       immediate: true,
     })
     return next(e)
@@ -402,16 +449,16 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e)) // never hold up a prompt
 
-  // The main loop's answer, once the turn is over. Subagent turns carry agentId.
+  // A turn's answer, once it is over: the main loop's, and a subagent's (it
+  // carries agentId) when /talkback subagents is on.
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId === undefined && e.reason === 'answer' && !e.isAborted) {
-      const { answer, durationMs } = e
+    if (e.reason === 'answer' && !e.isAborted) {
+      const { answer, durationMs, agentId } = e
       // Run after this dispatch so the turn's end never waits on speech.
       $.clock.after(1, () => {
-        void recap($, answer, durationMs).catch(error =>
-          $.ui.log(`talkback: recap failed: ${String(error)}`, { to: 'debug' }),
-        )
+        const done = agentId === undefined ? recap($, answer, durationMs) : subagentRecap($, agentId, answer, durationMs)
+        void done.catch(error => $.ui.log(`talkback: recap failed: ${String(error)}`, { to: 'debug' }))
       })
     }
     return result
