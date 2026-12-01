@@ -47,6 +47,10 @@
 // speech API (AVSpeechSynthesizer) asked for a language answers the voice the
 // person picked there for that language, Siri voices included.
 //
+// The log: <root>/talkback.log gets a line when a recap starts speaking and one
+// when it ends (spoken, paused, dropped). A start with no end was cut off:
+// you typed in that thread, or /talkback stop. Kept under 256 KB.
+//
 // Prints what happened; exits 0 whether it spoke or dropped the recap.
 
 ObjC.import('AVFoundation')
@@ -121,6 +125,34 @@ function modifiedAt(path) {
 
 function remove(path) {
   files.removeItemAtPathError(path, $())
+}
+
+const LOG_MAX_BYTES = 256 * 1024
+
+function stamp() {
+  const d = new Date()
+  const two = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
+// One line in the log; never fails the recap.
+function log(root, thread, line) {
+  try {
+    const path = `${root}/talkback.log`
+    if (!files.fileExistsAtPath(path)) writeText(path, '')
+    const handle = $.NSFileHandle.fileHandleForWritingAtPath(path)
+    if (handle.isNil()) return
+    handle.seekToEndOfFile
+    handle.writeData($(`${stamp()} [${(thread || 'no thread').slice(0, 8)}] ${line}\n`).dataUsingEncoding($.NSUTF8StringEncoding))
+    const size = handle.offsetInFile
+    handle.closeFile
+    if (size > LOG_MAX_BYTES) {
+      const text = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, $())
+      if (!text.isNil()) writeText(path, text.js.slice(-LOG_MAX_BYTES / 2).replace(/^[^\n]*\n/, ''))
+    }
+  } catch (error) {
+    // the log is a convenience
+  }
 }
 
 function languageOf(text) {
@@ -393,7 +425,11 @@ function run(argv) {
         }
         if (now() - callModeSince >= CALL_MODE_MAX_SECONDS) break
       }
-      if (now() - joined > maxWait) return [`dropped after waiting ${Math.round(now() - joined)}s`, ...events].join('; ')
+      if (now() - joined > maxWait) {
+        const dropped = [`dropped after waiting ${Math.round(now() - joined)}s`, ...events].join('; ')
+        log(root, thread, `${dropped}: "${text.slice(0, 80)}"`)
+        return dropped
+      }
       wait(WAIT_STEP_SECONDS)
     }
     if (now() - joined > 0.5) events.push(`waited ${(now() - joined).toFixed(1)}s`)
@@ -410,6 +446,8 @@ function run(argv) {
     // 3. Speak, pausing while a microphone is in use.
     const speaker = options.dry ? silentSpeaker(Number(options.dry)) : voiceSpeaker(spoken, language)
     beat(true)
+    log(root, thread, `speaking${events.length > 0 ? ` (${events.join('; ')})` : ''}: "${spoken.slice(0, 100)}"`)
+    const eventsBefore = events.length
     speaker.start()
     const startedAt = now()
     let hasStarted = false
@@ -445,6 +483,8 @@ function run(argv) {
       }
     }
     writeText(lastPath, JSON.stringify({ thread, at: now() }))
+    const during = events.slice(eventsBefore)
+    log(root, thread, `done after ${(now() - startedAt).toFixed(1)}s${during.length > 0 ? ` (${during.join('; ')})` : ''}`)
     const said = options.dry ? ` "${spoken}" from ${startedAt.toFixed(2)} to ${now().toFixed(2)}` : ''
     return [`${language} ${speaker.name}${opener === '' ? '' : ' with opener'}${said}`, ...events].join('; ')
   } finally {

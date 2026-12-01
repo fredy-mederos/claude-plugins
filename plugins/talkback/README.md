@@ -26,7 +26,7 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 | Several threads finish around the same time | They share one voice: each recap waits its turn, from any Claude session on this Mac. One that follows another thread's says which topic it's about first: "Also, about the VPN access: …". |
 | A turn took 30 seconds or more | You may have moved on, so the recap names its topic first: "About the iOS release: the push is up." |
 | An app is recording from a microphone, as on a call, muted or not (`mic on`, the default) | A recap waits until it's free, and one being spoken pauses at the end of the word, then goes on a second after the mic is free. |
-| You send a new prompt | That thread's recap stops, spoken or waiting. Other threads' recaps keep their turn. |
+| You send a new prompt | That thread's recap stops, spoken or waiting. Other threads' recaps keep their turn. A turn that something else starts (a background task finishing, a scheduled task, another session's message) doesn't stop anything, and a newer recap from the same thread waits for the one playing. |
 | Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
 
 Settings are kept in the mod's own store, so they apply to every session.
@@ -100,6 +100,15 @@ Bluetooth headphones such as AirPods switch to a low-quality phone mode while th
 Being muted in the call doesn't matter: call apps such as Meet in Chrome keep the microphone open while you're muted, and that's what talkback looks at. It asks macOS (CoreAudio, macOS 14 or later) which apps are recording and from which inputs, a check of about 30 ms twice a second while a recap waits or speaks. No permission is needed, and it never listens itself.
 
 It knows when a microphone is open, not when you speak: talking out loud with no dictation or call doesn't pause it. Sound playing (music, a video) doesn't hold it either. Apps that record only from a virtual input (screen sharing apps' sound devices) are ignored, so they can't keep it quiet.
+
+## The log
+
+`~/Library/Caches/talkback/talkback.log` has a line when each recap starts speaking and one when it ends, with the thread it came from (the first characters of its session id) and anything that happened: waited in line, held or paused for the mic, dropped. A "speaking" line with no "done" after it was cut off, because you typed in that thread or ran `/talkback stop`. The file stays under 256 KB.
+
+```
+2026-12-01 13:11:29 [16eb3a6c] speaking: "About the iOS images: the console is recording…"
+2026-12-01 13:11:34 [16eb3a6c] done after 4.2s (paused for the mic; went on after 2.2s)
+```
 
 ## Language
 

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { firstSentences, languageName, normalizeLocale, parseSpeech, plain, withoutIds } from '../hooks/register'
+import { firstSentences, isFromPerson, languageName, normalizeLocale, parseSpeech, plain, withoutIds } from '../hooks/register'
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
@@ -554,4 +554,44 @@ test('IDs are never read out: hashes, ticket keys, PR and build numbers, the tai
   expect(plain('Sí, movimos el ticket MOBI-10321 a QA.')).toBe('Sí, movimos el ticket a QA.')
   // Not IDs: kept.
   expect(withoutIds('Use SHA-256 and UTF-8; three tests failed in 20 minutes; deadbeef.')).toBe('Use SHA-256 and UTF-8; three tests failed in 20 minutes; deadbeef.')
+})
+
+test('only your own prompts count: a background task or another session is not you', () => {
+  expect(isFromPerson({})).toBe(true) // no origin: the user's own
+  expect(isFromPerson({ origin: { kind: 'composer' } })).toBe(true)
+  expect(isFromPerson({ origin: { kind: 'bridge' } })).toBe(true)
+  expect(isFromPerson({ origin: { kind: 'task-notification' } })).toBe(false)
+  expect(isFromPerson({ origin: { kind: 'scheduled-trigger' } })).toBe(false)
+  expect(isFromPerson({ origin: { kind: 'peer' } })).toBe(false)
+  expect(isFromPerson({ origin: { kind: 'plugin' } })).toBe(false)
+  expect(isFromPerson({ origin: { kind: 'plugin', asUser: true } })).toBe(true)
+  expect(isFromPerson({ isMeta: true })).toBe(false)
+})
+
+test("a background task's notification is not a request, and recaps from one thread wait their turn", async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, {})
+  const calls: string[][] = []
+  const prompts: string[] = []
+  speakScriptArgs(on, calls)
+  account(on, [], 'Fredy Mederos')
+  let n = 0
+  on('model.complete', (_, e) => {
+    prompts.push(e.prompt)
+    n += 1
+    return { value: { isAnswered: true, text: `<speech>Recap ${n}.</speech>`, usage: USAGE_0 } }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.prompt.submit({ text: 'Find why the iOS images do not load' })
+  await $.prompt.submit({ text: '<task-notification>recording finished</task-notification>', origin: { kind: 'task-notification' } } as never)
+  await $.turn.complete({ answer: 'Still recording.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.turn.complete({ answer: 'The images load now.', durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.advance(2000)
+
+  expect(prompts[0]).toContain('Find why the iOS images do not load')
+  expect(prompts[0]).not.toContain('task-notification')
+  expect(calls).toEqual([['Recap 1.'], ['Recap 2.']])
 })

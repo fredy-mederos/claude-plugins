@@ -35,7 +35,8 @@ import type { EngineInterface, Register } from 'claude-code'
 //   With /talkback mic on (the default), speak.js waits while a microphone is in
 //   use (dictating, a call), and pauses a recap when one turns on, going on once
 //   it has been free for a second.
-//   prompt.submit stops any recap still being spoken, so typing cuts it off.
+//   prompt.submit stops this thread's recap, spoken or waiting, when you type;
+//   a background task's notification or another session's message does not.
 //   classic.Notification speaks a one-line alert when Claude waits for a permission.
 //   /talkback turns it on and off and sets length, summary and the rest; the
 //   settings live in $.store, so they hold across sessions.
@@ -166,6 +167,29 @@ const LONG_TURN_MS = 30_000
 // request heard here and the latest few.
 const requests: { first: string; recent: string[] } = { first: '', recent: [] }
 
+// Where a prompt comes from, when it is not the person typing (PromptOrigin).
+const NOT_TYPED = new Set([
+  'task-notification',
+  'scheduled-trigger',
+  'peer',
+  'peer-send-message',
+  'projects-relay',
+  'coordinator',
+  'observer',
+  'observer-activity',
+  'channel',
+])
+
+// True for a prompt the person sent: no origin (core's "the user's own"), the
+// prompt box, Remote Control, or a plugin sending it as their words.
+export function isFromPerson(e: { isMeta?: true; origin?: { kind: string; asUser?: true } }): boolean {
+  if (e.isMeta === true) return false
+  const kind = e.origin?.kind
+  if (kind === undefined) return true
+  if (kind === 'plugin') return e.origin?.asUser === true
+  return !NOT_TYPED.has(kind)
+}
+
 export function rememberRequest(text: string): void {
   const request = text.trim().slice(0, 400)
   if (request === '') return
@@ -219,7 +243,7 @@ function sayInTurn($: $, spoken: Spoken): Promise<void> {
   const mine = generation
   const turn = queue.then(async () => {
     while (speaking !== undefined && generation === mine) await new Promise(r => $.clock.after(200, () => r(undefined)))
-    if (generation === mine) await say($, spoken)
+    if (generation === mine) await speakNow($, spoken)
   })
   queue = turn.catch(() => {})
   return turn
@@ -257,8 +281,13 @@ async function speakWithSpokenContentVoice($: $, spoken: Spoken, signal: AbortSi
   }
 }
 
+// Cuts off whatever this thread is saying, and says this now (the test line).
 async function say($: $, spoken: Spoken): Promise<void> {
   stop()
+  await speakNow($, spoken)
+}
+
+async function speakNow($: $, spoken: Spoken): Promise<void> {
   const control = new AbortController()
   speaking = control
   try {
@@ -389,7 +418,7 @@ async function recap($: $, answer: string, durationMs: number): Promise<void> {
   if (durationMs < settings.minSeconds * 1000) return
   if (await isUnattended($)) return
   const spoken = await spokenVersion($, answer, settings)
-  if (spoken.text !== '') await say($, { ...spoken, isLong: durationMs >= LONG_TURN_MS })
+  if (spoken.text !== '') await sayInTurn($, { ...spoken, isLong: durationMs >= LONG_TURN_MS })
 }
 
 // A subagent's report, when /talkback subagents is on. Its task's description
@@ -520,9 +549,15 @@ export const register: Register = on => {
   }))
 
   // Typing a new prompt cuts off a recap that is still being spoken.
+  // You typing a new prompt cuts off this thread's recap, spoken or waiting.
+  // A background task's notification, a scheduled task, another session's
+  // message and the like start turns too, but they are not you: they neither
+  // stop a recap nor count as a request when naming the topic.
   on('prompt.submit', ($, e, next) => {
-    stop()
-    if (e.isMeta !== true && e.command === undefined) rememberRequest(e.text)
+    if (isFromPerson(e)) {
+      stop()
+      if (e.command === undefined) rememberRequest(e.text)
+    }
     return next(e)
   }).catch(($, e, next) => next(e)) // never hold up a prompt
 
