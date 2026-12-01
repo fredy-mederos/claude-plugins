@@ -72,7 +72,13 @@ Give the name Claude calls you by in its answers. Haiku also catches the first n
 
 ## Several threads
 
-Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait. ## Knowing what a recap is about
+Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait. ## Numbers and IDs
+
+A recap is meant to be heard, so it never reads out IDs: no ticket keys or numbers, pull request, build or job numbers, commit hashes or ports. It says what the thing is instead: "the ticket", "your pull request", "the nightly build". Short versions are fine ("version 4.12"); of a long one you hear only the first two parts. Small counts stay ("three tests failed"), and big ones are rounded ("about fifteen thousand sessions").
+
+Haiku is told this, and a filter in talkback catches what slips through, also in `summary quick`, which reads the answer as written: it drops hashes, ticket keys, "#4521" references and PR or build numbers, and cuts long versions to their first two parts. Long plain numbers are left to Haiku, since only it can tell a count from an ID.
+
+## Knowing what a recap is about
 
 "Yes, the push is up": which push? Each recap's Haiku call also names its topic in a few words, in your language, from what you asked in that thread (your first request there and the latest few) and the answer: the task or project, not the latest step. It's "About the iOS release", not "About the push".
 
