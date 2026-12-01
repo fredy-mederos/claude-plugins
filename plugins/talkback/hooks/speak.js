@@ -18,6 +18,7 @@
 //   dry     seconds to pretend to speak, with no sound (for tests)
 //   micFile a file whose presence stands for "a microphone is in use" (for tests)
 //   maxWait seconds a recap may wait before it is dropped (default 120)
+//   callFile a file whose presence stands for "the headphones are in call mode" (for tests)
 //
 // The queue: each recap writes a ticket into <root>/queue, named by the time it
 // joined, and rewrites it twice a second while it waits or speaks. The oldest
@@ -32,6 +33,12 @@
 // and from which devices (macOS 14 and later); it is asked through
 // ObjC.bindFunction, its C structs passed as NSData bytes. AVCaptureDevice's
 // isInUseByAnotherApplication is no use here: it said "free" through a call.
+//
+// Call mode: Bluetooth headphones (AirPods) switch to a low-quality phone
+// profile while their mic is open, and take a few seconds to switch back after
+// it closes; anything played then sounds metallic. So after the mic closes, a
+// recap also waits while the output is Bluetooth at a phone rate (under 32 kHz),
+// for 8 seconds at most, so headphones that stay that way never silence it.
 //
 // Why not `say`: `say` uses its own default voice and cannot use Siri voices,
 // so it ignores System Settings > Accessibility > Spoken Content. The system
@@ -55,6 +62,9 @@ const MIC_EVERY_TICKS = 10 // check the mic every 0.5 s while speaking (a check 
 const WAIT_STEP_SECONDS = 0.25 // in line: look at the queue this often, the mic every other time
 const RECENT_SECONDS = 10 // another thread spoke this recently: say the opener
 const SKIPPED_TRANSPORTS = ['virt'] // virtual inputs: screen sharing and recording apps' own
+const BLUETOOTH_TRANSPORTS = ['blue', 'blea']
+const CALL_MODE_RATE = 32000 // Hz: below this, Bluetooth output is in its phone profile
+const CALL_MODE_MAX_SECONDS = 8 // wait this long at most for headphones to leave call mode
 const BOUNDARY_IMMEDIATE = 0 // AVSpeechBoundaryImmediate
 const BOUNDARY_WORD = 1 // AVSpeechBoundaryWord
 
@@ -190,8 +200,8 @@ function valuesOf(data) {
   return out
 }
 
-// A CoreAudio property as 32-bit values (ids, flags), or undefined.
-function audioProperty(object, selector, scope = 'glob') {
+// A CoreAudio property's bytes, or undefined.
+function audioBytes(object, selector, scope = 'glob') {
   const address = buffer([codeOf(selector), codeOf(scope), 0])
   const size = buffer([0])
   if ($.AudioObjectGetPropertyDataSize(object, address.mutableBytes, 0, null, size.mutableBytes) !== 0) return undefined
@@ -199,7 +209,28 @@ function audioProperty(object, selector, scope = 'glob') {
   if (length === 0) return []
   const data = $.NSMutableData.dataWithLength(length)
   if ($.AudioObjectGetPropertyData(object, address.mutableBytes, 0, null, size.mutableBytes, data.mutableBytes) !== 0) return undefined
-  return valuesOf(data)
+  return fromBase64(data.base64EncodedStringWithOptions(0).js)
+}
+
+// A CoreAudio property as 32-bit values (ids, flags), or undefined.
+function audioProperty(object, selector, scope = 'glob') {
+  const bytes = audioBytes(object, selector, scope)
+  if (bytes === undefined) return undefined
+  const out = []
+  for (let i = 0; i + 3 < bytes.length; i += 4) out.push((bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24)) >>> 0)
+  return out
+}
+
+// True while the sound goes to Bluetooth headphones in their phone profile.
+function isHeadsetInCallMode(callFile) {
+  if (callFile) return files.fileExistsAtPath(callFile)
+  const output = (audioProperty(SYSTEM_OBJECT, 'dOut') || [0])[0] // kAudioHardwarePropertyDefaultOutputDevice
+  if (!output) return false
+  if (!BLUETOOTH_TRANSPORTS.includes(fourCharCode((audioProperty(output, 'tran') || [0])[0]))) return false
+  const rate = audioBytes(output, 'nsrt') // kAudioDevicePropertyNominalSampleRate, a Float64
+  if (rate === undefined || rate.length < 8) return false
+  const hertz = new DataView(new Uint8Array(rate).buffer).getFloat64(0, true)
+  return hertz > 0 && hertz < CALL_MODE_RATE
 }
 
 // True while any process records from a real (not virtual) input.
@@ -317,6 +348,7 @@ function run(argv) {
     const joined = now()
     const maxWait = Number(options.maxWait) > 0 ? Number(options.maxWait) : MAX_WAIT_SECONDS
     let micBusyAt = -Infinity
+    let callModeSince
     let followsOther = false
     for (let step = 0; ; step++) {
       if (now() - lastBeat >= HEARTBEAT_SECONDS) beat(false)
@@ -326,8 +358,16 @@ function run(argv) {
       if (isMicChecked && isMicInUse(options.micFile)) {
         if (micBusyAt === -Infinity) events.push('held for the mic')
         micBusyAt = now()
+        callModeSince = undefined
       }
-      if (ahead.length === 0 && now() - micBusyAt >= MIC_QUIET_SECONDS) break
+      if (ahead.length === 0 && now() - micBusyAt >= MIC_QUIET_SECONDS) {
+        if (!holdsForMic || !isHeadsetInCallMode(options.callFile)) break
+        if (callModeSince === undefined) {
+          callModeSince = now()
+          events.push('held: headphones in call mode')
+        }
+        if (now() - callModeSince >= CALL_MODE_MAX_SECONDS) break
+      }
       if (now() - joined > maxWait) return [`dropped after waiting ${Math.round(now() - joined)}s`, ...events].join('; ')
       wait(WAIT_STEP_SECONDS)
     }
@@ -370,7 +410,9 @@ function run(argv) {
         }
       } else if (pausedAt !== undefined) {
         if (micFreeFrom === -Infinity) micFreeFrom = now()
-        if (now() - micFreeFrom >= MIC_QUIET_SECONDS) {
+        const freeFor = now() - micFreeFrom
+        const isClear = freeFor >= MIC_QUIET_SECONDS + CALL_MODE_MAX_SECONDS || !isHeadsetInCallMode(options.callFile)
+        if (freeFor >= MIC_QUIET_SECONDS && isClear) {
           speaker.resume()
           events.push(`went on after ${(now() - pausedAt).toFixed(1)}s`)
           pausedAt = undefined
