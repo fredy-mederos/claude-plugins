@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { firstSentences, languageName, normalizeLocale, parseSpeech, plain } from '../hooks/register'
+import { firstSentences, languageName, normalizeLocale, parseSpeech, plain, withoutIds } from '../hooks/register'
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
@@ -545,4 +545,13 @@ test('a fixed line in your language never carries one thread\'s topic', async ($
   await new Promise(r => setTimeout(r, 20))
   expect(calls).toEqual([['Talkback funciona.', 'es-ES']])
   expect(options[0].intro).toBeUndefined()
+})
+
+test('IDs are never read out: hashes, ticket keys, PR and build numbers, the tail of long versions', () => {
+  expect(plain('Pushed the fix (commit 3f2a1bc) and moved MOBI-10321 to QA.')).toBe('Pushed the fix (commit) and moved to QA.')
+  expect(plain('The PR #4521 is open and build 10345 is green.')).toBe('The PR is open and build is green.')
+  expect(plain('Version 4.12.0.10345 is out, and 10.0.19045 too; 0.8.0 and v2.3 stay.')).toBe('Version 4.12 is out, and 10.0 too; 0.8.0 and v2.3 stay.')
+  expect(plain('Sí, movimos el ticket MOBI-10321 a QA.')).toBe('Sí, movimos el ticket a QA.')
+  // Not IDs: kept.
+  expect(withoutIds('Use SHA-256 and UTF-8; three tests failed in 20 minutes; deadbeef.')).toBe('Use SHA-256 and UTF-8; three tests failed in 20 minutes; deadbeef.')
 })

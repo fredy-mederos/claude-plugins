@@ -22,7 +22,7 @@
     {
       "name": "talkback",
       "source": "./plugins/talkback",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "description": "Talkback: Claude says a short spoken recap out loud when it finishes a turn, in your Spoken Content voice (Siri voices work) and in the language you pick, speaking to you directly, one thread at a time, never over an open microphone, and stops when you type. /talkback on|off|test|stop|language|length|summary|after|mic."
     },
     {
