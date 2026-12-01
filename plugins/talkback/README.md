@@ -23,7 +23,9 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 | `summary quick` | No model call: the answer's first sentences as written, with markdown, code, links and paths removed. No translation, no rewording. |
 | `language` set to a locale | The Haiku call writes the recap in that language, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) it stays in the answer's language. |
 | A subagent finishes, with `subagents on` | Its report becomes one spoken line, such as "The find the login code agent finished: it's in the auth module". Several finishing together are spoken one after another, and the main answer's recap cuts in. Agents a plugin started (reviews, classifiers) stay silent. |
-| You send a new prompt | Any recap still being spoken stops. |
+| Several threads finish around the same time | They share one voice: each recap waits its turn, from any Claude session on this Mac. One that follows another thread's starts with an opener, such as "Also, from the login fix:". |
+| An app is recording from a microphone, as on a call, muted or not (`mic on`, the default) | A recap waits until it's free, and one being spoken pauses at the end of the word, then goes on a second after the mic is free. |
+| You send a new prompt | That thread's recap stops, spoken or waiting. Other threads' recaps keep their turn. |
 | Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
 
 Settings are kept in the mod's own store, so they apply to every session.
@@ -42,6 +44,7 @@ Settings are kept in the mod's own store, so they apply to every session.
 | `/talkback summary smart\|quick` | One Haiku call (summary, speaking to you, your language), or first sentences as written with no model call |
 | `/talkback after 30` | Speak only when the turn took 30 seconds or more (`0` = every answer) |
 | `/talkback subagents on\|off` | Also speak when a subagent finishes (off by default) |
+| `/talkback mic on\|off` | Wait and pause while a microphone is in use (on by default) |
 | `/talkback alerts on\|off` | The permission alert |
 
 ## The voice
@@ -65,6 +68,20 @@ The name comes from your Mac account (the full name `id -F` prints), with nothin
 ```
 
 Give the name Claude calls you by in its answers. Haiku also catches the first name on its own: "Fredy Mederos" covers "Fredy".
+
+## Several threads
+
+Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait. When the one before came from another thread, the recap starts with an opener so you know where it's from: "Also, from the login fix:". Haiku writes that opener in the same call as the recap, in your language, naming the thread from your last request there; without it ("summary quick", or the call failed) it says "Also, from another thread:".
+
+Typing in a thread stops that thread's recap, spoken or waiting; the next thread's goes on a few seconds later. A recap that can't start within 2 minutes is dropped as old news.
+
+## The microphone
+
+With `/talkback mic on` (the default), talkback won't talk over an open microphone. While any app is recording from a microphone, as when you dictate or are on a call, a recap waits, and one being spoken pauses at the end of the word, then goes on once the mic has been free for a second. A recap still waiting after 2 minutes is dropped, so a long call stays quiet.
+
+Being muted in the call doesn't matter: call apps such as Meet in Chrome keep the microphone open while you're muted, and that's what talkback looks at. It asks macOS (CoreAudio, macOS 14 or later) which apps are recording and from which inputs, a check of about 30 ms twice a second while a recap waits or speaks. No permission is needed, and it never listens itself.
+
+It knows when a microphone is open, not when you speak: talking out loud with no dictation or call doesn't pause it. Sound playing (music, a video) doesn't hold it either. Apps that record only from a virtual input (screen sharing apps' sound devices) are ignored, so they can't keep it quiet.
 
 ## Language
 
