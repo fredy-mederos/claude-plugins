@@ -1,6 +1,8 @@
 {
   "name": "claude-themes",
-  "owner": { "name": "fredy-mederos" },
+  "owner": {
+    "name": "fredy-mederos"
+  },
   "metadata": {
     "description": "Themes and plugins for Claude: animated themes for the desktop app, and talkback, spoken recaps when Claude finishes. One plugin each."
   },
@@ -22,6 +24,12 @@
       "source": "./plugins/talkback",
       "version": "0.6.0",
       "description": "Talkback: Claude says a short spoken recap out loud when it finishes a turn, in your Spoken Content voice (Siri voices work) and in the language you pick, speaking to you directly, and stops when you type. /talkback on|off|test|stop|language|length|summary|after."
+    },
+    {
+      "name": "week-pace",
+      "source": "./plugins/week-pace",
+      "version": "0.1.0",
+      "description": "Week pace: a bar above the prompt with how much of your weekly limit you've used against how much of the week has gone by, whether you're ahead of pace or behind, and how much a day you have left. Runs alongside any theme."
     }
   ]
 }

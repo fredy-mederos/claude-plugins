@@ -13,6 +13,7 @@ Animated themes for the Claude desktop app. Each theme is its own plugin in `the
 | Plugin | What it does |
 | --- | --- |
 | [Talkback](plugins/talkback/) (`talkback`) | Claude says a short spoken recap out loud when it finishes a turn, in your Mac's system voice (pick a Siri voice in Spoken Content), and stops when you type. `/talkback on\|off\|test`. |
+| [Week Pace](plugins/week-pace/) (`week-pace`) | A bar above the prompt: the weekly limit you've used against how much of the week has gone by, so you see at a glance whether you're ahead of pace or behind, and how much a day you have left until it resets. |
 
 Plugins install the same way as themes: swap in `talkback` below. A plugin isn't a theme, so it runs alongside whichever theme you have on.
 
