@@ -201,7 +201,7 @@ test('the fallback never names a voice, and /talkback has no voice setting', asy
 })
 
 // As on a Mac: records what speak.js is asked, the text and any locale after it.
-type SpeakOptions = { thread: string; opener?: string; mic: boolean }
+type SpeakOptions = { thread: string; intro?: string; isLong: boolean; mic: boolean }
 
 // Records what speak.js is asked to say: [text] or [text, locale], and its options.
 function speakScriptArgs(on: On, calls: string[][], options: SpeakOptions[] = []): void {
@@ -482,16 +482,17 @@ test('quick mode names the subagent with no model call', async ($, on) => {
   expect(calls).toEqual([['Subagent finished: Find the login code. It is in the auth module.']])
 })
 
-test("Haiku's answer is split into the opener and the words to speak", () => {
-  expect(parseSpeech('<opener>Also, from the login fix:</opener>\n<speech>The tests pass.</speech>')).toEqual({
-    opener: 'Also, from the login fix:',
-    text: 'The tests pass.',
+test("Haiku's answer is split into the topic and the words to speak", () => {
+  expect(parseSpeech('<intro>About the VPN access:</intro>\n<speech>IT approved it.</speech>')).toEqual({
+    intro: 'About the VPN access:',
+    text: 'IT approved it.',
   })
-  expect(parseSpeech('<speech>No opener here.')).toEqual({ text: 'No opener here.' })
+  expect(parseSpeech('<intro>About the iOS release</intro><speech>The push is up.</speech>').intro).toBe('About the iOS release:')
+  expect(parseSpeech('<speech>No topic here.')).toEqual({ text: 'No topic here.' })
   expect(parseSpeech('Just words.')).toEqual({ text: 'Just words.' })
 })
 
-test('speak.js gets the thread, the opener Haiku wrote from your last request, and the mic setting', async ($, on) => {
+test('speak.js gets the thread, the topic Haiku named from your requests, whether the turn was long, and the mic setting', async ($, on) => {
   const clock = mock.clock(on)
   mock.store(on)
   mock.env(on, {})
@@ -503,31 +504,33 @@ test('speak.js gets the thread, the opener Haiku wrote from your last request, a
   on('session.id', () => ({ value: 'session-123' }))
   on('model.complete', (_, e) => {
     prompts.push(e.prompt)
-    return { value: { isAnswered: true, text: '<opener>Also, from the login fix:</opener><speech>The login works now.</speech>', usage: USAGE_0 } }
+    return { value: { isAnswered: true, text: '<intro>About the iOS release:</intro><speech>The push is up.</speech>', usage: USAGE_0 } }
   })
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.complete', () => ({ text: '' }))
 
-  await $.prompt.submit({ text: 'Fix the login screen crash' })
-  await $.turn.complete({ answer: 'Fixed the crash in the login screen.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.prompt.submit({ text: 'Prepare the iOS release 4.12' })
+  await $.prompt.submit({ text: 'ok push it' })
+  await $.turn.complete({ answer: 'Pushed the release branch.', durationMs: 45_000, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(10)
 
-  expect(prompts[0]).toContain('<request>\nFix the login screen crash\n</request>')
-  expect(prompts[0]).toContain('Answer as <opener>...</opener> then <speech>...</speech>.')
-  expect(calls).toEqual([['The login works now.']])
-  expect(options).toEqual([{ thread: 'session-123', opener: 'Also, from the login fix:', mic: true }])
+  expect(prompts[0]).toContain('<first-request>\nPrepare the iOS release 4.12\n</first-request>')
+  expect(prompts[0]).toContain('<latest-requests>\nok push it\n</latest-requests>')
+  expect(prompts[0]).toContain('Answer as <intro>...</intro> then <speech>...</speech>.')
+  expect(calls).toEqual([['The push is up.']])
+  expect(options).toEqual([{ thread: 'session-123', intro: 'About the iOS release:', isLong: true, mic: true }])
 
   const off = await $.command.run({ command: 'talkback', args: 'mic off' })
   expect(off.text).toContain('mic       off (speaks over an open microphone)')
   await $.turn.complete({ answer: 'Done again.', durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
   await clock.advance(10)
-  expect(options[1].mic).toBe(false)
+  expect(options[1]).toMatchObject({ isLong: false, mic: false })
 
   const bad = await $.command.run({ command: 'talkback', args: 'mic sometimes' })
   expect(bad.text).toContain('Mic is on')
 })
 
-test('a fixed line in your language never carries one thread\'s opener', async ($, on) => {
+test('a fixed line in your language never carries one thread\'s topic', async ($, on) => {
   mock.store(on, { 'settings-1': { isOn: true, language: 'es-ES' } })
   mock.env(on, {})
   const calls: string[][] = []
@@ -535,11 +538,11 @@ test('a fixed line in your language never carries one thread\'s opener', async (
   speakScriptArgs(on, calls, options)
   account(on, [], 'Fredy Mederos')
   on('model.complete', () => ({
-    value: { isAnswered: true, text: '<opener>Además, desde la prueba:</opener><speech>Talkback funciona.</speech>', usage: USAGE_0 },
+    value: { isAnswered: true, text: '<intro>Sobre la prueba:</intro><speech>Talkback funciona.</speech>', usage: USAGE_0 },
   }))
 
   await $.command.run({ command: 'talkback', args: 'test' })
   await new Promise(r => setTimeout(r, 20))
   expect(calls).toEqual([['Talkback funciona.', 'es-ES']])
-  expect(options[0].opener).toBeUndefined()
+  expect(options[0].intro).toBeUndefined()
 })

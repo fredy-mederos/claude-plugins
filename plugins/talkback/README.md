@@ -23,7 +23,8 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 | `summary quick` | No model call: the answer's first sentences as written, with markdown, code, links and paths removed. No translation, no rewording. |
 | `language` set to a locale | The Haiku call writes the recap in that language, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) it stays in the answer's language. |
 | A subagent finishes, with `subagents on` | Its report becomes one spoken line, such as "The find the login code agent finished: it's in the auth module". Several finishing together are spoken one after another, and the main answer's recap cuts in. Agents a plugin started (reviews, classifiers) stay silent. |
-| Several threads finish around the same time | They share one voice: each recap waits its turn, from any Claude session on this Mac. One that follows another thread's starts with an opener, such as "Also, from the login fix:". |
+| Several threads finish around the same time | They share one voice: each recap waits its turn, from any Claude session on this Mac. One that follows another thread's says which topic it's about first: "Also, about the VPN access: …". |
+| A turn took 30 seconds or more | You may have moved on, so the recap names its topic first: "About the iOS release: the push is up." |
 | An app is recording from a microphone, as on a call, muted or not (`mic on`, the default) | A recap waits until it's free, and one being spoken pauses at the end of the word, then goes on a second after the mic is free. |
 | You send a new prompt | That thread's recap stops, spoken or waiting. Other threads' recaps keep their turn. |
 | Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
@@ -71,7 +72,16 @@ Give the name Claude calls you by in its answers. Haiku also catches the first n
 
 ## Several threads
 
-Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait. When the one before came from another thread, the recap starts with an opener so you know where it's from: "Also, from the login fix:". Haiku writes that opener in the same call as the recap, in your language, naming the thread from your last request there; without it ("summary quick", or the call failed) it says "Also, from another thread:".
+Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait. ## Knowing what a recap is about
+
+"Yes, the push is up": which push? Each recap's Haiku call also names its topic in a few words, in your language, from what you asked in that thread (your first request there and the latest few) and the answer: the task or project, not the latest step. It's "About the iOS release", not "About the push".
+
+The topic is said first when you may have lost track:
+
+- after a turn of 30 seconds or more: "About the iOS release: the push is up."
+- right after another thread's recap: "Also, about the VPN access: IT approved it."
+
+Quick back-and-forth in one thread stays short, with no topic. Without a topic (`summary quick`, or the call failed) a recap that follows another thread's starts "Also, from another thread:". After a restart, a thread's topic comes from the requests sent since then and the answer.
 
 Typing in a thread stops that thread's recap, spoken or waiting; the next thread's goes on a few seconds later. A recap that can't start within 2 minutes is dropped as old news.
 

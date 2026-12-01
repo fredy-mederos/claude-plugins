@@ -10,9 +10,11 @@
 //
 // Options (all optional):
 //   thread  the Claude session the recap comes from
-//   opener  said first when the last thing you heard came from another thread,
-//           e.g. "Also, from the login fix:"; a plain one in the text's
-//           language when not given
+//   intro   the recap's topic, e.g. "About the VPN access:"; said first when
+//           the last thing you heard came from another thread (with "Also,")
+//           or when isLong; without one, a recap that follows another thread's
+//           starts "Also, from another thread:" in the text's language
+//   isLong  the turn took a while, so you may have moved on: say the intro
 //   mic     false: speak even while a microphone is in use (default true)
 //   root    the shared folder (default ~/Library/Caches/talkback)
 //   dry     seconds to pretend to speak, with no sound (for tests)
@@ -68,7 +70,17 @@ const CALL_MODE_MAX_SECONDS = 8 // wait this long at most for headphones to leav
 const BOUNDARY_IMMEDIATE = 0 // AVSpeechBoundaryImmediate
 const BOUNDARY_WORD = 1 // AVSpeechBoundaryWord
 
-// Said before a recap that follows another thread's, when Haiku wrote none.
+// Said before an intro when the recap follows another thread's: "Also, about ...".
+const ALSO = {
+  en: 'Also,',
+  es: 'Además,',
+  de: 'Außerdem,',
+  fr: 'Aussi,',
+  it: 'Inoltre,',
+  pt: 'Além disso,',
+}
+
+// Said before a recap that follows another thread's, when Haiku named no topic.
 const OPENERS = {
   en: 'Also, from another thread:',
   es: 'Además, desde otro hilo:',
@@ -316,6 +328,19 @@ function silentSpeaker(seconds) {
 
 // --- one recap -----------------------------------------------------------------
 
+// What comes before the recap: its topic after a long turn ("About the VPN
+// access:"), "Also," and the topic after another thread's recap, or nothing.
+function openerFor(intro, language, followsOther, isLong) {
+  if (followsOther) {
+    if (intro === '') return OPENERS[language] || OPENERS.en
+    const also = ALSO[language]
+    if (also === undefined) return intro
+    const isWord = intro.length > 1 && intro[1] === intro[1].toLowerCase()
+    return `${also} ${isWord ? intro[0].toLowerCase() + intro.slice(1) : intro}`
+  }
+  return isLong ? intro : ''
+}
+
 function run(argv) {
   const text = (argv[0] || '').trim()
   if (text === '') return 'nothing to say'
@@ -379,7 +404,7 @@ function run(argv) {
       followsOther = true
     }
     const language = (argv[1] || '').trim() || languageOf(text)
-    const opener = followsOther ? String(options.opener || '').trim() || OPENERS[language.split('-')[0]] || OPENERS.en : ''
+    const opener = openerFor(String(options.intro || '').trim(), language.split('-')[0], followsOther, options.isLong === true)
     const spoken = opener === '' ? text : `${opener} ${text}`
 
     // 3. Speak, pausing while a microphone is in use.
