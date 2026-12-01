@@ -7,12 +7,14 @@ import type { Cell, Pace } from './pace'
 
 // week-pace: a row above the prompt with the weekly limit as a bar.
 //
-//   [████████┃░░░░            ] 32% de la semana · ritmo 24% · +8 por encima · ~13%/día · reinicia en 4d 6h
+//   ██████┃█░░░░░░░░░░░░ 32% +10 · 12%/d · ↻5d 11h
 //
 // The bar is the whole week's limit. Its fill is what you've used; the ┃ is
 // where you'd be if you spent it evenly over the week (how much of the week
 // has gone by). Fill past the ┃ is red: you are ahead of the pace. Room before
-// it is what you could still have spent by now.
+// it is what you could still have spent by now. Then: percent used, points
+// above (+) or below (−) the pace line, percent a day left until the reset,
+// and time to the reset.
 //
 // Data: session.measure hands the seven_day rate-limit window after each
 // turn (percent used, when it resets). The last reading lives in $.store so
@@ -50,9 +52,9 @@ function isReading(v: unknown): v is Reading {
 
 function statusText(p: Pace): { text: string; color: 'success' | 'warning' | 'error' | 'subtle' } {
   const points = Math.round(Math.abs(p.diff))
-  if (p.status === 'ahead') return { text: `+${points} por encima`, color: points >= 10 ? 'error' : 'warning' }
-  if (p.status === 'behind') return { text: `${points} por debajo`, color: 'success' }
-  return { text: 'al ritmo', color: 'subtle' }
+  if (p.status === 'ahead') return { text: `+${points}`, color: points >= 10 ? 'error' : 'warning' }
+  if (p.status === 'behind') return { text: `−${points}`, color: 'success' }
+  return { text: '=', color: 'subtle' }
 }
 
 export const register: Register = on => {
@@ -85,23 +87,21 @@ export const register: Register = on => {
 
     const p = pace(last, await $.clock.now())
     const columns = e.props.bodyColumns
-    const width = columns >= 110 ? 30 : columns >= 80 ? 20 : 12
+    const width = columns >= 80 ? 20 : 12
     const status = statusText(p)
     const { Box, Text } = $.ui.resolve(e)
 
     return (
       <Box flexDirection="row">
-        <Text color="subtle">Semana </Text>
         {runs(cells(p, width)).map((run, i) => (
           <Text key={`b${i}`} color={COLOR[run.cell]} dimColor={run.cell === 'gap'} bold={run.cell === 'mark'}>
             {GLYPH[run.cell].repeat(run.length)}
           </Text>
         ))}
         <Text bold> {Math.round(p.used)}%</Text>
-        <Text color="subtle"> · ritmo {Math.round(p.expected)}% · </Text>
-        <Text color={status.color}>{status.text}</Text>
-        {columns >= 80 ? <Text color="subtle"> · ~{Math.round(p.perDay)}%/día</Text> : null}
-        {columns >= 100 ? <Text color="subtle"> · reinicia en {formatLeft(p.msLeft)}</Text> : null}
+        <Text color={status.color}> {status.text}</Text>
+        {columns >= 60 ? <Text color="subtle"> · {Math.round(p.perDay)}%/d</Text> : null}
+        {columns >= 70 ? <Text color="subtle"> · ↻{formatLeft(p.msLeft)}</Text> : null}
       </Box>
     )
   })
