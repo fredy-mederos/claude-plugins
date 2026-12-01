@@ -38,7 +38,7 @@ test('the pace line is how much of the week has gone by', async () => {
   expect(Math.round(p.diff)).toBe(9)
   // 70% left over 5.5 days.
   expect(Math.round(p.perDay * 10) / 10).toBe(12.7)
-  expect(formatLeft(p.msLeft)).toBe('5d 12h')
+  expect(formatLeft(p.msLeft)).toBe('5d12h')
 })
 
 test('under the line is behind, near it is on pace', async () => {
@@ -52,7 +52,7 @@ test('a reading from before the reset counts as a fresh week', async () => {
   const p = pace({ percentUsed: 90, resetsAt: RESET, seenAt: RESET - HOUR }, now)
   expect(p.isStale).toBe(true)
   expect(p.used).toBe(0)
-  expect(formatLeft(p.msLeft)).toBe('6d 22h')
+  expect(formatLeft(p.msLeft)).toBe('6d22h')
 })
 
 test('the bar marks the pace line and colours what is past it', async () => {
@@ -83,7 +83,7 @@ test('the band shows the week after a measurement, on terminal and desktop', asy
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const empty = await $.ui.mount({ ...BAND, surface })
-    expect(await empty.find({ type: 'Text', text: /Semana/ })).toBe(undefined)
+    expect(await empty.find({ type: 'Text', text: /%/ })).toBe(undefined)
     await empty.unmount()
   }
 
@@ -92,10 +92,9 @@ test('the band shows the week after a measurement, on terminal and desktop', asy
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
     expect((await ui.find({ type: 'Text', text: /%$/ }))?.text).toBe(' 30%')
-    expect((await ui.find({ type: 'Text', text: /ritmo/ }))?.text).toBe(' · ritmo 21% · ')
-    expect((await ui.find({ type: 'Text', text: /encima/ }))?.text).toBe('+9 por encima')
-    expect((await ui.find({ type: 'Text', text: /día/ }))?.text).toBe(' · ~13%/día')
-    expect((await ui.find({ type: 'Text', text: /reinicia/ }))?.text).toBe(' · reinicia en 5d 12h')
+    expect((await ui.find({ type: 'Text', text: /\+/ }))?.text).toBe(' +9')
+    expect((await ui.find({ type: 'Text', text: /\/d/ }))?.text).toBe(' · 13%/d')
+    expect((await ui.find({ type: 'Text', text: /↻/ }))?.text).toBe(' · ↻5d12h')
     await ui.unmount()
   }
 })
@@ -108,6 +107,6 @@ test('a new session shows the last stored reading before any turn', async ($, on
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /debajo/ }))?.text).toBe('30 por debajo')
+  expect((await ui.find({ type: 'Text', text: /−/ }))?.text).toBe(' −30')
   await ui.unmount()
 })
