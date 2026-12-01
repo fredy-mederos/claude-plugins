@@ -79,6 +79,8 @@ Typing in a thread stops that thread's recap, spoken or waiting; the next thread
 
 With `/talkback mic on` (the default), talkback won't talk over an open microphone. While any app is recording from a microphone, as when you dictate or are on a call, a recap waits, and one being spoken pauses at the end of the word, then goes on once the mic has been free for a second. A recap still waiting after 2 minutes is dropped, so a long call stays quiet.
 
+Bluetooth headphones such as AirPods switch to a low-quality phone mode while their mic is open, and take a few seconds to switch back after the call. Anything played then sounds metallic, so after the mic closes talkback also waits for the headphones to leave that mode, 8 seconds at most.
+
 Being muted in the call doesn't matter: call apps such as Meet in Chrome keep the microphone open while you're muted, and that's what talkback looks at. It asks macOS (CoreAudio, macOS 14 or later) which apps are recording and from which inputs, a check of about 30 ms twice a second while a recap waits or speaks. No permission is needed, and it never listens itself.
 
 It knows when a microphone is open, not when you speak: talking out loud with no dictation or call doesn't pause it. Sound playing (music, a video) doesn't hold it either. Apps that record only from a virtual input (screen sharing apps' sound devices) are ignored, so they can't keep it quiet.
