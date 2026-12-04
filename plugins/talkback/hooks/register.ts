@@ -35,6 +35,19 @@ import type { EngineInterface, Register } from 'claude-code'
 //   With /talkback mic on (the default), speak.js waits while a microphone is in
 //   use (dictating, a call), and pauses a recap when one turns on, going on once
 //   it has been free for a second.
+//   With /talkback only here, one thread speaks and every other stays silent:
+//   for a "switchboard" thread that routes work to other threads and relays
+//   their results, which would otherwise be heard twice. The chosen thread is
+//   kept in a file every thread reads before each recap, so the change reaches
+//   threads already running at once. It is named by the desktop app's id for the
+//   thread, which stays through /clear and an app restart (in a terminal, by the
+//   session id, which a /clear replaces). Permission alerts still come from every
+//   thread ("Another thread needs your OK") unless /talkback alerts here.
+//   With /talkback listen on, a main answer's recap ends with a chime and
+//   speak.js listens (still holding the queue): what you say is recorded,
+//   turned into text on this Mac by whisper.cpp, and sent to that thread as
+//   your own words ($.prompt.submit with asUser). Silence and noise are never
+//   sent, "cancel" alone drops it, and typing in the thread meanwhile wins.
 //   prompt.submit stops this thread's recap, spoken or waiting, when you type;
 //   a background task's notification or another session's message does not.
 //   classic.Notification speaks a one-line alert when Claude waits for a permission.
@@ -55,6 +68,7 @@ type Settings = {
   name: string // 'auto' (the Mac account's full name), or the name set with /talkback name
   hasSubagents: boolean // also speak when a subagent finishes
   hasMicHold: boolean // wait, and pause, while a microphone is in use
+  hasListen: boolean // after a recap, listen for a spoken reply and send it to the thread
 }
 
 // Change the key when the shape of Settings changes: values outlive reloads.
@@ -69,6 +83,7 @@ const DEFAULTS: Settings = {
   name: 'auto',
   hasSubagents: false,
   hasMicHold: true,
+  hasListen: false,
 }
 
 const LIMITS: Record<Length, { chars: number; words: string }> = {
@@ -92,7 +107,7 @@ export function normalizeLocale(input: string): string | undefined {
   const [language = '', ...rest] = parts
   const out = [language.toLowerCase()]
   for (const part of rest) {
-    if (/^[a-z]{4}$/i.test(part)) out.push(part[0].toUpperCase() + part.slice(1).toLowerCase())
+    if (/^[a-z]{4}$/i.test(part)) out.push(part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
     else out.push(part.toUpperCase())
   }
   const locale = out.join('-')
@@ -120,7 +135,7 @@ export type Listener = { full: string; first: string }
 export function listenerFrom(name: string): Listener | undefined {
   const full = name.trim().replace(/\s+/g, ' ')
   if (!isValidName(full)) return undefined
-  return { full, first: full.split(' ')[0] }
+  return { full, first: full.split(' ')[0] ?? full }
 }
 
 // The Mac account's full name, read once per load of the mod.
@@ -157,8 +172,10 @@ Answer only in the form asked for.`
 
 // What to say; the locale it is in when talkback chose it (undefined: speak.js
 // detects it); its topic ("About the VPN access:"), said first after a long
-// turn or another thread's recap; and whether the turn was long.
-type Spoken = { text: string; locale?: string; intro?: string; isLong?: boolean }
+// turn or another thread's recap; whether the turn was long; and whether to
+// listen for a spoken reply afterwards: 'send' it to the thread, or 'show' it
+// (/talkback listen test).
+type Spoken = { text: string; locale?: string; intro?: string; isLong?: boolean; listen?: 'send' | 'show' }
 
 // A turn this long, and you may have moved on: the recap says its topic first.
 const LONG_TURN_MS = 30_000
@@ -228,6 +245,74 @@ async function save($: $, change: Partial<Settings>): Promise<Settings> {
   return next
 }
 
+// Which threads speak: every one, or only the one picked with /talkback only
+// here. A file, not $.store: every thread reads it fresh before each recap and
+// alert, so a change made in one thread reaches the others at once.
+export type Speaker = {
+  thread?: string // the one thread that speaks; absent, every thread does
+  cwd?: string // its folder, for /talkback status
+  isStable?: boolean // false in a terminal, where /clear gives the thread a new id
+  alerts: 'all' | 'here' // with one thread speaking: alerts from every thread, or from it alone
+}
+
+const SPEAKER_FILE = 'Library/Application Support/talkback/speaker.json'
+
+async function speakerPath($: $): Promise<string | undefined> {
+  const home = await $.env.get('HOME')
+  return home === undefined || home === '' ? undefined : `${home}/${SPEAKER_FILE}`
+}
+
+export function parseSpeaker(text: string): Speaker {
+  try {
+    const value = JSON.parse(text) as Partial<Speaker> | null
+    if (value === null || typeof value !== 'object') return { alerts: 'all' }
+    const speaker: Speaker = { alerts: value.alerts === 'here' ? 'here' : 'all' }
+    if (typeof value.thread === 'string' && value.thread !== '') {
+      speaker.thread = value.thread
+      speaker.isStable = value.isStable !== false
+      if (typeof value.cwd === 'string' && value.cwd !== '') speaker.cwd = value.cwd
+    }
+    return speaker
+  } catch {
+    return { alerts: 'all' }
+  }
+}
+
+// No file, or one that can't be read: every thread speaks.
+async function readSpeaker($: $): Promise<Speaker> {
+  const path = await speakerPath($)
+  if (path === undefined) return { alerts: 'all' }
+  try {
+    return parseSpeaker(await $.fs.read(path))
+  } catch {
+    return { alerts: 'all' }
+  }
+}
+
+async function writeSpeaker($: $, speaker: Speaker): Promise<void> {
+  const path = await speakerPath($)
+  if (path === undefined) throw new Error('HOME is not set')
+  await $.fs.write(path, `${JSON.stringify(speaker, null, 2)}\n`)
+}
+
+// This thread as /talkback only here records it: the desktop app's id for the
+// thread, which stays through /clear and an app restart; in a terminal, the
+// session's own id, which a /clear replaces.
+type Thread = { id: string; isStable: boolean }
+
+async function thisThread($: $): Promise<Thread> {
+  const host = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID').catch(() => undefined)
+  if (host !== undefined && host !== '') return { id: host, isStable: true }
+  return { id: await $.session.id().catch(() => ''), isStable: false }
+}
+
+// Whether this thread is the one speaking (true when every thread is).
+async function speaksHere($: $): Promise<{ speaker: Speaker; isHere: boolean }> {
+  const speaker = await readSpeaker($)
+  if (speaker.thread === undefined) return { speaker, isHere: true }
+  return { speaker, isHere: speaker.thread === (await thisThread($)).id }
+}
+
 // Recaps waiting for the one being spoken (subagents), dropped by stop().
 let queue: Promise<void> = Promise.resolve()
 let generation = 0
@@ -251,15 +336,21 @@ function sayInTurn($: $, spoken: Spoken): Promise<void> {
 
 const SPEAK_SCRIPT = 'hooks/speak.js'
 
+// Listening for a spoken reply: 8 seconds to start talking, 2.5 seconds of
+// quiet ends it, a minute of talking at most (see speak.js).
+const LISTEN = { start: 8, quiet: 2.5, max: 60 }
+
 // Speaks with the Spoken Content voice for the text's language (see speak.js).
-// Resolves true once spoken or cut off, false when the script could not speak,
-// so the caller falls back to $.audio.speak.
-async function speakWithSpokenContentVoice($: $, spoken: Spoken, signal: AbortSignal): Promise<boolean> {
+// isSpoken: true once spoken or cut off, false when the script could not speak,
+// so the caller falls back to $.audio.speak. heard: with `listenFile`, whether
+// it then heard you talk, recorded into that file.
+async function speakWithSpokenContentVoice($: $, spoken: Spoken, signal: AbortSignal, listenFile?: string): Promise<{ isSpoken: boolean; heard: boolean }> {
   const options = {
     thread: await $.session.id().catch(() => ''),
     intro: spoken.intro,
     isLong: spoken.isLong === true,
     mic: (await load($)).hasMicHold,
+    listen: listenFile === undefined ? undefined : { file: listenFile, ...LISTEN },
   }
   const argv = ['osascript', '-l', 'JavaScript', `${$.plugin.root}/${SPEAK_SCRIPT}`, spoken.text, spoken.locale ?? '', JSON.stringify(options)]
   const child = $.process.spawn({ argv })
@@ -268,16 +359,138 @@ async function speakWithSpokenContentVoice($: $, spoken: Spoken, signal: AbortSi
   try {
     let output = ''
     for await (const { text: piece } of child) output += piece
-    if (signal.aborted) return true
+    if (signal.aborted) return { isSpoken: true, heard: false }
     const { code } = await child.result
     $.ui.log(`talkback: spoke (${output.trim()}), exit ${code}`, { to: 'debug' })
-    return code === 0
+    return { isSpoken: code === 0, heard: code === 0 && /^heard \d/m.test(output) }
   } catch (error) {
-    if (signal.aborted) return true
+    if (signal.aborted) return { isSpoken: true, heard: false }
     $.ui.log(`talkback: speak.js could not run: ${String(error)}`, { to: 'debug' })
-    return false
+    return { isSpoken: false, heard: false }
   } finally {
     signal.removeEventListener('abort', kill)
+  }
+}
+
+// --- replying by voice -----------------------------------------------------------
+
+// whisper.cpp (brew install whisper.cpp) and a model in
+// ~/Library/Application Support/talkback/models, the large-v3-turbo one first.
+const WHISPER_PATHS = ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli']
+const MODELS_DIR = 'Library/Application Support/talkback/models'
+const CACHE_DIR = 'Library/Caches/talkback'
+
+export const LISTEN_SETUP = [
+  'To reply by voice, install whisper.cpp and a speech model (about 550 MB) once:',
+  '  brew install whisper.cpp',
+  `  mkdir -p ~/"${MODELS_DIR}"`,
+  `  curl -L -o ~/"${MODELS_DIR}/ggml-large-v3-turbo-q5_0.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin`,
+].join('\n')
+
+type Whisper = { cli: string; model: string } | { missing: string[] }
+
+async function findWhisper($: $): Promise<Whisper> {
+  let cli: string | undefined
+  for (const path of WHISPER_PATHS) {
+    if (await $.fs.exists(path).catch(() => false)) {
+      cli = path
+      break
+    }
+  }
+  const home = await $.env.get('HOME')
+  const dir = `${home ?? ''}/${MODELS_DIR}`
+  const entries = home === undefined || home === '' ? [] : await $.fs.list(dir).catch(() => [])
+  const models = entries.filter(e => e.kind === 'file' && /^ggml-.+\.bin$/.test(e.name)).map(e => e.name)
+  const model = models.find(name => name.includes('turbo')) ?? models[0]
+  const missing = [...(cli === undefined ? ['whisper.cpp (whisper-cli)'] : []), ...(model === undefined ? [`a model in ~/${MODELS_DIR}`] : [])]
+  return cli !== undefined && model !== undefined ? { cli, model: `${dir}/${model}` } : { missing }
+}
+
+// What Whisper adds on silence or noise rather than words: "[BLANK_AUDIO]",
+// "(music)", and the captions it learned from videos.
+const NOT_SPEECH = [/^(thanks|thank you) for watching\W*$/i, /amara\.org/i, /^subt[ií]tulos\b/i, /^¡?gracias por ver\W*$/i, /^you\W*$/i]
+
+export function cleanHeard(raw: string): string {
+  const text = raw
+    .replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!/[\p{L}\p{N}]/u.test(text) || NOT_SPEECH.some(pattern => pattern.test(text))) return ''
+  return text
+}
+
+// Said alone, these drop the reply instead of sending it.
+const CANCEL_WORDS = new Set(['cancel', 'never mind', 'nevermind', 'forget it', 'cancela', 'cancelar', 'olvidalo', 'dejalo', 'no importa'])
+
+export function isCancel(text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return CANCEL_WORDS.has(words)
+}
+
+// One line in talkback.log, beside speak.js's own lines.
+async function logLine($: $, line: string): Promise<void> {
+  const home = await $.env.get('HOME')
+  if (home === undefined || home === '') return
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+  const thread = (await $.session.id().catch(() => '')).slice(0, 8) || 'no thread'
+  await $.process
+    .run(['/bin/sh', '-c', 'printf "%s\\n" "$1" >> "$2"', 'sh', `${stamp} [${thread}] ${line}`, `${home}/${CACHE_DIR}/talkback.log`], { timeoutMs: 3000 })
+    .catch(() => undefined)
+}
+
+async function listenFileFor($: $): Promise<string | undefined> {
+  const home = await $.env.get('HOME')
+  if (home === undefined || home === '') return undefined
+  return `${home}/${CACHE_DIR}/heard-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.caf`
+}
+
+// The recording as text: converted to 16 kHz WAV, transcribed by Whisper on
+// this Mac, told who is talking and what about so it spells names and terms.
+// Then sent to this thread as your words ('send'), or described ('show').
+// Typing in the thread meanwhile (stop()) drops it. The audio is deleted.
+async function replyByVoice($: $, caf: string, mode: 'send' | 'show', signal: AbortSignal): Promise<string> {
+  const wav = caf.replace(/\.caf$/, '.wav')
+  try {
+    const whisper = await findWhisper($)
+    if ('missing' in whisper) return `Heard you, but can't transcribe: ${whisper.missing.join(' and ')} not found.`
+    const converted = await $.process.run(['/usr/bin/afconvert', '-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', caf, wav], { timeoutMs: 15000 })
+    if (converted.exitCode !== 0) return `Couldn't convert the recording: ${converted.stderr.trim()}`
+    const settings = await load($)
+    const language = settings.language === 'auto' ? 'auto' : (settings.language.split('-')[0] ?? 'auto')
+    const listener = await listenerOf($, settings.name)
+    const hint = `${listener?.first ?? 'A developer'} replying to Claude, their coding assistant, about code, pull requests, branches, builds, tests and releases.`
+    const run = await $.process.run([whisper.cli, '-m', whisper.model, '-f', wav, '-l', language, '-nt', '-np', '-sns', '--prompt', hint], { timeoutMs: 60000 })
+    if (run.exitCode !== 0) return `Whisper failed: ${run.stderr.trim().split('\n').pop() ?? ''}`
+    const text = cleanHeard(run.stdout)
+    if (mode === 'show') return text === '' ? 'Heard talking, but no words.' : `Heard: "${text}"`
+    if (signal.aborted) {
+      await logLine($, `heard "${text.slice(0, 100)}": not sent, you typed in this thread`)
+      return 'typed meanwhile'
+    }
+    if (text === '') {
+      await logLine($, 'heard no words: nothing sent')
+      return 'no words'
+    }
+    if (isCancel(text)) {
+      await logLine($, `heard "${text}": cancelled, nothing sent`)
+      return 'cancelled'
+    }
+    await logLine($, `heard "${text.slice(0, 200)}": sent to this thread`)
+    void $.prompt.submit({ text, asUser: true }).catch(error => $.ui.log(`talkback: could not send the reply: ${String(error)}`, { to: 'debug' }))
+    return 'sent'
+  } catch (error) {
+    $.ui.log(`talkback: voice reply failed: ${String(error)}`, { to: 'debug' })
+    return `Voice reply failed: ${String(error)}`
+  } finally {
+    await $.process.run(['/bin/rm', '-f', caf, wav], { timeoutMs: 3000 }).catch(() => undefined)
   }
 }
 
@@ -287,14 +500,24 @@ async function say($: $, spoken: Spoken): Promise<void> {
   await speakNow($, spoken)
 }
 
-async function speakNow($: $, spoken: Spoken): Promise<void> {
+// Says it; with spoken.listen, then listens for your reply and handles it.
+// Resolves to what became of the reply (for /talkback listen test).
+async function speakNow($: $, spoken: Spoken): Promise<string | undefined> {
   const control = new AbortController()
   speaking = control
   try {
-    const hasSpoken = await speakWithSpokenContentVoice($, spoken, control.signal)
-    if (!hasSpoken && !control.signal.aborted) await $.audio.speak(spoken.text, { signal: control.signal })
+    const listenFile = spoken.listen === undefined ? undefined : await listenFileFor($)
+    const { isSpoken, heard } = await speakWithSpokenContentVoice($, spoken, control.signal, listenFile)
+    if (!isSpoken && !control.signal.aborted) await $.audio.speak(spoken.text, { signal: control.signal })
+    if (listenFile !== undefined && spoken.listen !== undefined) {
+      if (heard && !control.signal.aborted) return await replyByVoice($, listenFile, spoken.listen, control.signal)
+      await $.process.run(['/bin/rm', '-f', listenFile], { timeoutMs: 3000 }).catch(() => undefined)
+      return isSpoken ? 'Heard nothing.' : "Couldn't listen: speak.js could not run."
+    }
+    return undefined
   } catch (error) {
     if (!control.signal.aborted) $.ui.log(`talkback: could not speak: ${String(error)}`, { to: 'debug' })
+    return undefined
   } finally {
     if (speaking === control) speaking = undefined
   }
@@ -417,8 +640,10 @@ async function recap($: $, answer: string, durationMs: number): Promise<void> {
   if (!settings.isOn || answer.trim() === '') return
   if (durationMs < settings.minSeconds * 1000) return
   if (await isUnattended($)) return
+  if (!(await speaksHere($)).isHere) return // another thread was picked with /talkback only here
   const spoken = await spokenVersion($, answer, settings)
-  if (spoken.text !== '') await sayInTurn($, { ...spoken, isLong: durationMs >= LONG_TURN_MS })
+  const listen = settings.hasListen ? 'send' : undefined // after the main answer's recap only
+  if (spoken.text !== '') await sayInTurn($, { ...spoken, isLong: durationMs >= LONG_TURN_MS, listen })
 }
 
 // A subagent's report, when /talkback subagents is on. Its task's description
@@ -428,6 +653,7 @@ async function subagentRecap($: $, agentId: string, answer: string, durationMs: 
   if (!settings.isOn || !settings.hasSubagents || answer.trim() === '') return
   if (durationMs < settings.minSeconds * 1000) return
   if (await isUnattended($)) return
+  if (!(await speaksHere($)).isHere) return
   const agents = await $.agent.list().catch(() => [])
   const info = agents.find(a => a.id === agentId)
   if (info?.spawnedBy !== undefined) return
@@ -442,6 +668,33 @@ function describeLanguage(language: string): string {
     : `${languageName(language)} (${language}), Haiku speaks every recap in it`
 }
 
+// Which thread speaks, for /talkback status: a home folder shown as ~.
+function threadLines(speaker: Speaker, thread: Thread, home: string | undefined): string[] {
+  if (speaker.thread === undefined) {
+    return [`  threads   every thread speaks, one at a time (/talkback only here: hear just this thread)`]
+  }
+  const folder = speaker.cwd === undefined ? '' : home !== undefined && home !== '' && speaker.cwd.startsWith(home) ? `~${speaker.cwd.slice(home.length)}` : speaker.cwd
+  const which = folder === '' ? speaker.thread : `${folder} (${speaker.thread})`
+  const others = speaker.alerts === 'all'
+    ? 'their permission alerts are still spoken (/talkback alerts here: mute them)'
+    : 'their permission alerts are muted too (/talkback alerts all: hear them)'
+  const lines = speaker.thread === thread.id
+    ? [`  threads   ONLY THIS THREAD speaks: ${which}`, `            every other thread stays silent; ${others}`, `            /talkback everywhere: every thread speaks again`]
+    : [`  threads   only another thread speaks: ${which}`, `            this one stays silent (/talkback only here: make it this one, /talkback everywhere: every thread)`]
+  if (!speaker.isStable) lines.push(`            in a terminal a /clear gives that thread a new id: run /talkback only here again after one`)
+  return lines
+}
+
+async function status($: $, s: Settings): Promise<string> {
+  const [speaker, thread, home] = await Promise.all([readSpeaker($), thisThread($), $.env.get('HOME').catch(() => undefined)])
+  const lines = [describe(s), ...threadLines(speaker, thread, home)]
+  if (s.hasListen) {
+    const whisper = await findWhisper($)
+    if ('missing' in whisper) lines.push(`  listen is on, but can't transcribe: ${whisper.missing.join(' and ')} not found.`, LISTEN_SETUP)
+  }
+  return lines.join('\n')
+}
+
 function describe(s: Settings): string {
   return [
     `Talkback is ${s.isOn ? 'ON' : 'OFF'}.`,
@@ -454,11 +707,24 @@ function describe(s: Settings): string {
     `  subagents ${s.hasSubagents ? 'on (also speak when a subagent finishes)' : 'off (only the main answer is spoken)'}`,
     `  mic       ${s.hasMicHold ? 'on (waits while a microphone is in use, and pauses when one turns on)' : 'off (speaks over an open microphone)'}`,
     `  alerts    ${s.hasAlerts ? 'on' : 'off'} (speak when Claude waits for a permission)`,
-    `  threads   every Claude thread on this Mac shares one voice: recaps wait their turn`,
+    `  listen    ${s.hasListen ? `on (after a recap, a chime: say your reply within ${LISTEN.start}s and it is sent to that thread; "cancel" drops it)` : 'off (/talkback listen on: reply by voice after a recap)'}`,
   ].join('\n')
 }
 
-const USAGE = `Usage: /talkback [on | off | status | test | stop | language auto|LOCALE | name auto|NAME | length short|normal|detailed | summary smart|quick | after SECONDS | subagents on|off | mic on|off | alerts on|off]`
+const USAGE = `Usage: /talkback [on | off | status | test | stop | listen on|off|test | only here | everywhere | language auto|LOCALE | name auto|NAME | length short|normal|detailed | summary smart|quick | after SECONDS | subagents on|off | mic on|off | alerts on|off|all|here]`
+
+// /talkback only here, /talkback everywhere, /talkback alerts all|here: the
+// speaker file; its alerts choice is kept when the thread changes.
+async function setSpeaker($: $, change: (before: Speaker, thread: Thread) => Speaker): Promise<string | undefined> {
+  const thread = await thisThread($)
+  if (thread.id === '') return "Couldn't tell which thread this is, so nothing changed."
+  try {
+    await writeSpeaker($, change(await readSpeaker($), thread))
+    return undefined
+  } catch (error) {
+    return `Couldn't save which thread speaks: ${String(error)}`
+  }
+}
 
 async function runCommand($: $, args: string): Promise<string> {
   const [word = 'status', ...rest] = args.trim().split(/\s+/).filter(Boolean)
@@ -466,16 +732,16 @@ async function runCommand($: $, args: string): Promise<string> {
   const lower = value.toLowerCase()
   switch (word.toLowerCase()) {
     case 'status':
-      return describe(await load($))
+      return status($, await load($))
     case 'on':
-      return describe(await save($, { isOn: true }))
+      return status($, await save($, { isOn: true }))
     case 'off':
       stop()
-      return describe(await save($, { isOn: false }))
+      return status($, await save($, { isOn: false }))
     case 'toggle': {
       const s = await save($, { isOn: !(await load($)).isOn })
       if (!s.isOn) stop()
-      return describe(s)
+      return status($, s)
     }
     case 'stop':
       stop()
@@ -490,10 +756,10 @@ async function runCommand($: $, args: string): Promise<string> {
     }
     case 'language': {
       if (value === '') return `Language: ${describeLanguage((await load($)).language)}`
-      if (lower === 'auto') return describe(await save($, { language: 'auto' }))
+      if (lower === 'auto') return status($, await save($, { language: 'auto' }))
       const locale = normalizeLocale(value)
       if (locale === undefined) return `"${value}" isn't a locale. Use auto, or a locale such as es-ES, de, fr-FR or pt-BR.`
-      return describe(await save($, { language: locale }))
+      return status($, await save($, { language: locale }))
     }
     case 'name': {
       if (value === '') {
@@ -503,30 +769,55 @@ async function runCommand($: $, args: string): Promise<string> {
           ? 'No name found: Haiku speaks to "you" without knowing your name. Set it with /talkback name Fredy.'
           : `Haiku knows it is speaking to ${listener.full}${name === 'auto' ? ' (your Mac account; set another with /talkback name NAME)' : ''}.`
       }
-      if (lower === 'auto') return describe(await save($, { name: 'auto' }))
+      if (lower === 'auto') return status($, await save($, { name: 'auto' }))
       if (!isValidName(value)) return 'A name is letters, spaces, hyphens or apostrophes, 60 at most: /talkback name Fredy.'
-      return describe(await save($, { name: value.trim().replace(/\s+/g, ' ') }))
+      return status($, await save($, { name: value.trim().replace(/\s+/g, ' ') }))
     }
     case 'length':
       if (lower !== 'short' && lower !== 'normal' && lower !== 'detailed') return 'Length is short, normal or detailed.'
-      return describe(await save($, { length: lower }))
+      return status($, await save($, { length: lower }))
     case 'summary':
       if (lower !== 'smart' && lower !== 'quick') return 'Summary is smart (Haiku rewrites it) or quick (first sentences).'
-      return describe(await save($, { summary: lower }))
+      return status($, await save($, { summary: lower }))
     case 'after': {
       const seconds = Number(value)
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) return 'After takes whole seconds, 0 to 3600 (0 = every answer).'
-      return describe(await save($, { minSeconds: seconds }))
+      return status($, await save($, { minSeconds: seconds }))
     }
     case 'subagents':
       if (lower !== 'on' && lower !== 'off') return 'Subagents is on or off.'
-      return describe(await save($, { hasSubagents: lower === 'on' }))
+      return status($, await save($, { hasSubagents: lower === 'on' }))
     case 'mic':
       if (lower !== 'on' && lower !== 'off') return 'Mic is on (wait and pause while a microphone is in use) or off.'
-      return describe(await save($, { hasMicHold: lower === 'on' }))
+      return status($, await save($, { hasMicHold: lower === 'on' }))
+    case 'listen': {
+      if (lower === 'off') return status($, await save($, { hasListen: false }))
+      if (lower !== 'on' && lower !== 'test') return 'Listen is on (after a recap, say your reply and it is sent to that thread), off, or test (listen once and show what was heard, without sending).'
+      const whisper = await findWhisper($)
+      if ('missing' in whisper) return `Can't listen yet: ${whisper.missing.join(' and ')} not found.\n${LISTEN_SETUP}`
+      if (lower === 'on') return status($, await save($, { hasListen: true }))
+      const settings = await load($)
+      stop()
+      const prompt = await fixedLine($, 'Say something after the chime.', settings)
+      return (await speakNow($, { ...prompt, listen: 'show' })) ?? 'Heard nothing.'
+    }
+    case 'only': {
+      if (lower !== 'here') return 'Run /talkback only here in the thread you want to hear; /talkback everywhere goes back to every thread.'
+      const cwd = await $.session.cwd().catch(() => '')
+      const failed = await setSpeaker($, (before, thread) => ({ thread: thread.id, cwd, isStable: thread.isStable, alerts: before.alerts }))
+      return failed ?? status($, await load($))
+    }
+    case 'everywhere': {
+      const failed = await setSpeaker($, before => ({ alerts: before.alerts }))
+      return failed ?? status($, await load($))
+    }
     case 'alerts':
-      if (lower !== 'on' && lower !== 'off') return 'Alerts is on or off.'
-      return describe(await save($, { hasAlerts: lower === 'on' }))
+      if (lower === 'all' || lower === 'here') {
+        const failed = await setSpeaker($, before => ({ ...before, alerts: lower }))
+        return failed ?? status($, await save($, { hasAlerts: true }))
+      }
+      if (lower !== 'on' && lower !== 'off') return 'Alerts is on or off; with one thread speaking, all (every thread says when it needs your OK) or here (only that thread).'
+      return status($, await save($, { hasAlerts: lower === 'on' }))
     default:
       return USAGE
   }
@@ -536,8 +827,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'talkback',
-      description: 'Spoken recaps when Claude finishes: on, off, test, stop, language, length, after',
-      argumentHint: '[on|off|status|test|stop|language auto|LOCALE|name auto|NAME|length L|summary S|after SEC|subagents on|off|mic on|off|alerts on|off]',
+      description: 'Spoken recaps when Claude finishes, and replies by voice: on, off, test, stop, listen, only here, everywhere, language, length',
+      argumentHint: '[on|off|status|test|stop|listen on|off|test|only here|everywhere|language auto|LOCALE|name auto|NAME|length L|summary S|after SEC|subagents on|off|mic on|off|alerts on|off|all|here]',
       immediate: true,
     })
     return next(e)
@@ -577,12 +868,16 @@ export const register: Register = on => {
   })
 
   // Claude waiting on a permission: say so, so you can look up from other work.
+  // With one thread picked by /talkback only here, the others still say it
+  // (you can't hear them otherwise), as "another thread", unless alerts here.
   on('classic.Notification', async ($, e, next) => {
     const result = await next(e)
     if (/permission/i.test(e.notification_type)) {
       const settings = await load($)
       if (settings.isOn && settings.hasAlerts && !(await isUnattended($))) {
-        void fixedLine($, 'Claude needs your OK to continue.', settings).then(spoken => say($, spoken))
+        const { speaker, isHere } = await speaksHere($)
+        const line = isHere ? 'Claude needs your OK to continue.' : speaker.alerts === 'all' ? 'Another thread needs your OK to continue.' : undefined
+        if (line !== undefined) void fixedLine($, line, settings).then(spoken => say($, spoken))
       }
     }
     return result

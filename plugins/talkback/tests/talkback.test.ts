@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { firstSentences, isFromPerson, languageName, normalizeLocale, parseSpeech, plain, withoutIds } from '../hooks/register'
+import { cleanHeard, firstSentences, isCancel, isFromPerson, languageName, normalizeLocale, parseSpeaker, parseSpeech, plain, withoutIds } from '../hooks/register'
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
@@ -594,4 +594,293 @@ test("a background task's notification is not a request, and recaps from one thr
   expect(prompts[0]).toContain('Find why the iOS images do not load')
   expect(prompts[0]).not.toContain('task-notification')
   expect(calls).toEqual([['Recap 1.'], ['Recap 2.']])
+})
+
+// The speaker file in memory: what /talkback only here writes, every thread reads.
+const HOME = '/Users/fredy'
+const SPEAKER = `${HOME}/Library/Application Support/talkback/speaker.json`
+
+function files(on: On, disk: Map<string, string>): void {
+  on('fs.read', (_, e) => {
+    const text = disk.get(e.path)
+    if (text === undefined) throw new Error(`ENOENT: no such file, ${e.path}`)
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    disk.set(e.path, e.text)
+    return { value: undefined }
+  })
+}
+
+test('/talkback only here: only the picked thread speaks, the others stay silent until /talkback everywhere', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { HOME, CLAUDE_CODE_HOST_SESSION_ID: 'local_worker' })
+  const disk = new Map<string, string>()
+  files(on, disk)
+  const calls: string[][] = []
+  const systems: string[] = []
+  speakScriptArgs(on, calls)
+  account(on, [], 'Fredy Mederos')
+  haiku(on, systems, '<speech>Done.</speech>')
+  on('session.cwd', () => ({ value: `${HOME}/Documents/vibe/vibe_worker` }))
+  on('turn.complete', () => ({ text: '' }))
+
+  // Before anything is picked, every thread speaks.
+  const first = await $.command.run({ command: 'talkback', args: 'status' })
+  expect(first.text).toContain('every thread speaks, one at a time')
+
+  // The switchboard picked itself, in its own thread: this one stays silent, with no Haiku call.
+  disk.set(SPEAKER, JSON.stringify({ thread: 'local_switchboard', cwd: `${HOME}/Documents/vibe/vibe_switchboard`, isStable: true, alerts: 'all' }))
+  await $.turn.complete({ answer: 'Worker done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await $.turn.complete({ answer: 'Subagent report.', durationMs: 5000, isAborted: false, turnId: 't2', agentId: 'a1', reason: 'answer' })
+  await clock.advance(10)
+  expect(calls).toEqual([])
+  expect(systems).toEqual([])
+  const shown = await $.command.run({ command: 'talkback', args: 'status' })
+  expect(shown.text).toContain('only another thread speaks: ~/Documents/vibe/vibe_switchboard (local_switchboard)')
+  expect(shown.text).toContain('this one stays silent')
+
+  const here = await $.command.run({ command: 'talkback', args: 'only here' })
+  expect(here.text).toContain('ONLY THIS THREAD speaks: ~/Documents/vibe/vibe_worker (local_worker)')
+  expect(here.text).toContain('their permission alerts are still spoken')
+  expect(JSON.parse(disk.get(SPEAKER) ?? '')).toEqual({ thread: 'local_worker', cwd: `${HOME}/Documents/vibe/vibe_worker`, isStable: true, alerts: 'all' })
+  await $.turn.complete({ answer: 'Second one.', durationMs: 5000, isAborted: false, turnId: 't3', reason: 'answer' })
+  await clock.advance(10)
+  expect(calls).toEqual([['Done.']])
+
+  const back = await $.command.run({ command: 'talkback', args: 'everywhere' })
+  expect(back.text).toContain('every thread speaks, one at a time')
+  expect(JSON.parse(disk.get(SPEAKER) ?? '')).toEqual({ alerts: 'all' })
+
+  const bad = await $.command.run({ command: 'talkback', args: 'only there' })
+  expect(bad.text).toContain('/talkback only here')
+})
+
+test("with one thread speaking, another thread's permission alert still says so, unless alerts here", async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { HOME, CLAUDE_CODE_HOST_SESSION_ID: 'local_worker' })
+  const disk = new Map<string, string>()
+  files(on, disk)
+  const calls: string[][] = []
+  speakScriptArgs(on, calls)
+  on('classic.Notification', () => ({}))
+  const permission = { message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }
+
+  disk.set(SPEAKER, JSON.stringify({ thread: 'local_switchboard', alerts: 'all' }))
+  await $.classic.Notification(permission)
+  await clock.advance(10)
+  expect(calls).toEqual([['Another thread needs your OK to continue.']])
+
+  // /talkback alerts here, run in any thread, mutes the other threads' alerts.
+  const muted = await $.command.run({ command: 'talkback', args: 'alerts here' })
+  expect(muted.text).toContain('this one stays silent')
+  expect(JSON.parse(disk.get(SPEAKER) ?? '')).toEqual({ thread: 'local_switchboard', isStable: true, alerts: 'here' })
+  await $.classic.Notification(permission)
+  await clock.advance(10)
+  expect(calls.length).toBe(1)
+
+  // In the picked thread itself the alert is its usual line, and the alerts choice stays with a new pick.
+  await $.command.run({ command: 'talkback', args: 'only here' })
+  expect(JSON.parse(disk.get(SPEAKER) ?? '')).toMatchObject({ thread: 'local_worker', alerts: 'here' })
+  await $.classic.Notification(permission)
+  await clock.advance(10)
+  expect(calls[1]).toEqual(['Claude needs your OK to continue.'])
+})
+
+test('in a terminal, with no desktop thread id, the session id names the thread and status warns about /clear', async ($, on) => {
+  mock.store(on)
+  mock.env(on, { HOME })
+  const disk = new Map<string, string>()
+  files(on, disk)
+  on('session.id', () => ({ value: 'session-123' }))
+  on('session.cwd', () => ({ value: '/tmp/work' }))
+
+  const here = await $.command.run({ command: 'talkback', args: 'only here' })
+  expect(JSON.parse(disk.get(SPEAKER) ?? '')).toEqual({ thread: 'session-123', cwd: '/tmp/work', isStable: false, alerts: 'all' })
+  expect(here.text).toContain('ONLY THIS THREAD speaks: /tmp/work (session-123)')
+  expect(here.text).toContain('a /clear gives that thread a new id')
+})
+
+test('a missing, empty or broken speaker file means every thread speaks', () => {
+  expect(parseSpeaker('')).toEqual({ alerts: 'all' })
+  expect(parseSpeaker('not json')).toEqual({ alerts: 'all' })
+  expect(parseSpeaker('null')).toEqual({ alerts: 'all' })
+  expect(parseSpeaker('{"thread":"","alerts":"here"}')).toEqual({ alerts: 'here' })
+  expect(parseSpeaker('{"thread":"local_a","cwd":"/x"}')).toEqual({ thread: 'local_a', cwd: '/x', isStable: true, alerts: 'all' })
+})
+
+// --- replying by voice ---------------------------------------------------------
+
+const WHISPER = '/opt/homebrew/bin/whisper-cli'
+const MODELS = `${HOME}/Library/Application Support/talkback/models`
+
+// speak.js as on a Mac where you replied: it prints "heard 1.2s" when you talked.
+function speakScriptHearing(on: On, options: SpeakOptions[], hasTalked: () => boolean): void {
+  on('process.spawn', async function* (_, e) {
+    options.push(JSON.parse(e.argv[6]) as SpeakOptions)
+    const parsed = JSON.parse(e.argv[6]) as { listen?: unknown }
+    yield { stream: 'stdout', text: 'en com.apple.siri.natural.en-US-G\n' }
+    if (parsed.listen !== undefined) yield { stream: 'stdout', text: hasTalked() ? 'listened 4.1s: heard 1.2s of talking\nheard 1.2s\n' : 'listened 8.1s: heard nothing\n' }
+    return { value: { code: 0, signal: null } }
+  })
+  on('ui.log', () => ({ value: undefined }))
+}
+
+// whisper.cpp installed, a model downloaded, and the commands talkback runs.
+function whisperTools(on: On, runs: string[][], heard: () => string, isInstalled = true): void {
+  on('fs.exists', (_, e) => ({ value: isInstalled && e.path === WHISPER }))
+  on('fs.list', (_, e) => ({
+    value: isInstalled && e.path === MODELS ? [{ name: 'ggml-large-v3-turbo-q5_0.bin', kind: 'file' as const, size: 574041195, mtimeMs: 0, isLink: false }] : [],
+  }))
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (e.argv[0] === 'id') return ok('Fredy Mederos\n')
+    if (e.argv[0] === WHISPER) return ok(heard())
+    return ok('')
+  })
+}
+
+type SpeakListen = SpeakOptions & { listen?: { file: string; start: number; quiet: number; max: number } }
+
+test('with listen on, a recap ends by listening, and what you say goes to the thread as your words', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { 'settings-1': { isOn: true, hasListen: true } })
+  mock.env(on, { HOME, CLAUDE_CODE_HOST_SESSION_ID: 'local_switchboard' })
+  files(on, new Map())
+  const options: SpeakListen[] = []
+  const runs: string[][] = []
+  const sent: { text: string; origin?: unknown }[] = []
+  speakScriptHearing(on, options, () => true)
+  whisperTools(on, runs, () => ' Yes, ship it.\n')
+  haiku(on, [], '<speech>The release is ready. Ship it?</speech>')
+  on('prompt.submit', (_, e) => {
+    sent.push({ text: e.text, origin: (e as { origin?: unknown }).origin })
+    return { text: e.text }
+  })
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'The release branch is ready. Should I ship it?', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(10)
+  await clock.advance(10)
+
+  const listen = options[0].listen
+  expect(listen).toMatchObject({ start: 8, quiet: 2.5, max: 60 })
+  expect(listen?.file.startsWith(`${HOME}/Library/Caches/talkback/heard-`)).toBe(true)
+  const wav = listen?.file.replace(/\.caf$/, '.wav') ?? ''
+  expect(runs).toContainEqual(['/usr/bin/afconvert', '-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', listen?.file, wav])
+  const whisper = runs.find(r => r[0] === WHISPER) ?? []
+  expect(whisper.slice(0, 8)).toEqual([WHISPER, '-m', `${MODELS}/ggml-large-v3-turbo-q5_0.bin`, '-f', wav, '-l', 'auto', '-nt'])
+  expect(whisper[whisper.indexOf('--prompt') + 1]).toContain('Fredy replying to Claude')
+  expect(runs).toContainEqual(['/bin/rm', '-f', listen?.file, wav])
+  expect(sent).toEqual([{ text: 'Yes, ship it.', origin: expect.objectContaining({ kind: 'plugin', asUser: true }) }])
+  const logged = runs.filter(r => r[0] === '/bin/sh').map(r => r[4])
+  expect(logged.some(line => line.includes('heard "Yes, ship it.": sent to this thread'))).toBe(true)
+})
+
+test('silence, noise and "cancel" are never sent', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { 'settings-1': { isOn: true, hasListen: true } })
+  mock.env(on, { HOME })
+  files(on, new Map())
+  const runs: string[][] = []
+  const sent: string[] = []
+  let hasTalked = false
+  let heard = ''
+  speakScriptHearing(on, [], () => hasTalked)
+  whisperTools(on, runs, () => heard)
+  haiku(on, [], '<speech>Done.</speech>')
+  on('prompt.submit', (_, e) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  on('turn.complete', () => ({ text: '' }))
+  const turn = async (id: string) => {
+    await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: id, reason: 'answer' })
+    await clock.advance(10)
+    await clock.advance(10)
+  }
+
+  await turn('t1') // nobody talked: Whisper never runs
+  expect(runs.some(r => r[0] === WHISPER)).toBe(false)
+  hasTalked = true
+  heard = ' [BLANK_AUDIO]\n'
+  await turn('t2')
+  heard = ' Thanks for watching!\n'
+  await turn('t3')
+  heard = ' Cancel.\n'
+  await turn('t4')
+  heard = ' Olvídalo.\n'
+  await turn('t5')
+  expect(runs.filter(r => r[0] === WHISPER).length).toBe(4)
+  expect(sent).toEqual([])
+
+  expect(cleanHeard(' (keyboard clicking) Yes, go ahead. ')).toBe('Yes, go ahead.')
+  expect(cleanHeard('♪ ♪')).toBe('')
+  expect(isCancel('Never mind.')).toBe(true)
+  expect(isCancel('Cancel the release')).toBe(false)
+})
+
+test('subagent recaps, permission alerts and silent threads never listen', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on, { 'settings-1': { isOn: true, hasListen: true, hasSubagents: true } })
+  mock.env(on, { HOME, CLAUDE_CODE_HOST_SESSION_ID: 'local_worker' })
+  const disk = new Map<string, string>()
+  files(on, disk)
+  const options: SpeakListen[] = []
+  speakScriptHearing(on, options, () => true)
+  whisperTools(on, [], () => ' Yes.\n')
+  haiku(on, [], '<speech>The search agent finished.</speech>')
+  on('agent.list', () => ({ value: [] }))
+  on('classic.Notification', () => ({}))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.complete({ answer: 'Found it.', durationMs: 5000, isAborted: false, turnId: 't1', agentId: 'a1', reason: 'answer' })
+  await $.classic.Notification({ message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' })
+  await clock.advance(10)
+  expect(options.length).toBe(2)
+  expect(options.every(o => o.listen === undefined)).toBe(true)
+
+  disk.set(SPEAKER, JSON.stringify({ thread: 'local_switchboard', alerts: 'here' }))
+  await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.advance(10)
+  expect(options.length).toBe(2)
+})
+
+test('/talkback listen on needs whisper.cpp and a model, and listen test shows what it heard without sending', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { HOME })
+  files(on, new Map())
+  let isInstalled = false
+  const sent: string[] = []
+  speakScriptHearing(on, [], () => true)
+  on('fs.exists', (_, e) => ({ value: isInstalled && e.path === WHISPER }))
+  on('fs.list', (_, e) => ({
+    value: isInstalled && e.path === MODELS ? [{ name: 'ggml-large-v3-turbo-q5_0.bin', kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false }] : [],
+  }))
+  on('process.run', (_, e) => ({
+    value: { exitCode: 0, stdout: e.argv[0] === WHISPER ? ' Hello there.\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  on('prompt.submit', (_, e) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+
+  const missing = await $.command.run({ command: 'talkback', args: 'listen on' })
+  expect(missing.text).toContain("Can't listen yet: whisper.cpp (whisper-cli) and a model in ~/Library/Application Support/talkback/models not found.")
+  expect(missing.text).toContain('brew install whisper.cpp')
+  expect((await $.command.run({ command: 'talkback', args: 'status' })).text).toContain('listen    off')
+
+  isInstalled = true
+  const onText = await $.command.run({ command: 'talkback', args: 'listen on' })
+  expect(onText.text).toContain('listen    on (after a recap, a chime')
+  const testing = $.command.run({ command: 'talkback', args: 'listen test' })
+  await clock.advance(10)
+  expect((await testing).text).toBe('Heard: "Hello there."')
+  expect(sent).toEqual([])
+  const bad = await $.command.run({ command: 'talkback', args: 'listen maybe' })
+  expect(bad.text).toContain('Listen is on')
 })

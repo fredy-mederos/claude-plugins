@@ -1,8 +1,8 @@
 # talkback
 
-When Claude finishes a turn, it says a short spoken recap out loud with your Mac's built-in voice, so you can look away while it works and hear when it's done. It also speaks a one-line alert when Claude is waiting for your permission.
+When Claude finishes a turn, it says a short spoken recap out loud with your Mac's built-in voice, so you can look away while it works and hear when it's done. It also speaks a one-line alert when Claude is waiting for your permission. Optionally, you can answer the recap out loud: your reply is transcribed on your Mac and sent to the thread.
 
-Nothing to install: on a Mac it speaks with the **Spoken Content voice** you picked for the language of each recap (Siri voices included), through the system speech API. It works in the Claude desktop app's Code tab and in the terminal.
+Nothing to install for the recaps (replying by voice needs whisper.cpp, below): on a Mac it speaks with the **Spoken Content voice** you picked for the language of each recap (Siri voices included), through the system speech API. It works in the Claude desktop app's Code tab and in the terminal.
 
 ## Install
 
@@ -27,7 +27,9 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 | A turn took 30 seconds or more | You may have moved on, so the recap names its topic first: "About the iOS release: the push is up." |
 | An app is recording from a microphone, as on a call, muted or not (`mic on`, the default) | A recap waits until it's free, and one being spoken pauses at the end of the word, then goes on a second after the mic is free. |
 | You send a new prompt | That thread's recap stops, spoken or waiting. Other threads' recaps keep their turn. A turn that something else starts (a background task finishing, a scheduled task, another session's message) doesn't stop anything, and a newer recap from the same thread waits for the one playing. |
-| Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
+| One thread picked with `/talkback only here` | Only that thread speaks. The others stay silent, except for their permission alerts. |
+| A main recap ends, with `listen on` | A chime, then the mic listens: what you say is turned into text on your Mac and sent to that thread as your own message. Silence, noise and "cancel" are never sent. |
+| Claude asks for a permission (`Notification` hook) | It says "Claude needs your OK to continue." If another thread was picked with `only here`, it says "Another thread needs your OK to continue." Where an organization mod handles notifications first, this alert may not run. |
 
 Settings are kept in the mod's own store, so they apply to every session.
 
@@ -46,7 +48,12 @@ Settings are kept in the mod's own store, so they apply to every session.
 | `/talkback after 30` | Speak only when the turn took 30 seconds or more (`0` = every answer) |
 | `/talkback subagents on\|off` | Also speak when a subagent finishes (off by default) |
 | `/talkback mic on\|off` | Wait and pause while a microphone is in use (on by default) |
+| `/talkback listen on\|off` | After a recap, listen for your spoken reply and send it to that thread (off by default; see Replying by voice) |
+| `/talkback listen test` | Listen once and show what was heard, without sending it |
+| `/talkback only here` | Only this thread speaks; every other thread stays silent (see One thread only) |
+| `/talkback everywhere` | Every thread speaks again |
 | `/talkback alerts on\|off` | The permission alert |
+| `/talkback alerts all\|here` | With one thread speaking: every thread's permission alerts (default), or only that thread's |
 
 ## The voice
 
@@ -72,7 +79,55 @@ Give the name Claude calls you by in its answers. Haiku also catches the first n
 
 ## Several threads
 
-Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait. ## Numbers and IDs
+Every Claude session on this Mac, desktop or terminal, speaks through one shared queue (`~/Library/Caches/talkback`), so two threads never talk over each other. The oldest recap speaks and the rest wait.
+
+## One thread only
+
+If you work through one thread that hands requests to other threads and relays their results (a "switchboard"), you would hear each result twice: once from the thread that did the work and once from the switchboard. Run this in the switchboard thread:
+
+```
+/talkback only here
+```
+
+Now only that thread speaks. Recaps from every other thread, and from their subagents, stay silent, with no Haiku call. `/talkback status` in any thread shows which thread speaks, by its folder and id. To hear every thread again, run `/talkback everywhere` in any thread.
+
+Permission alerts are the exception. The switchboard can't tell when another thread is waiting for your OK, so those threads still speak their alert, as "Another thread needs your OK to continue." To mute those too, run `/talkback alerts here`. `/talkback alerts all` brings them back.
+
+The choice is kept in `~/Library/Application Support/talkback/speaker.json`, which every thread reads before each recap. So it applies at once to threads that are already running, with no restart. In the desktop app the thread is known by the app's own id for it, which stays the same through `/clear` and an app restart. In a terminal it is known by the session id, which `/clear` replaces, so run `/talkback only here` again after a `/clear`. If the chosen thread is deleted, the others stay silent until you run `/talkback only here` somewhere else or `/talkback everywhere`.
+
+## Replying by voice
+
+With `/talkback listen on`, you can answer a recap out loud. When the recap ends, a chime plays and the microphone opens:
+
+1. Start talking within 8 seconds. If you don't, it stops listening and nothing happens.
+2. When you stop for 2.5 seconds, a second tone plays. A reply can be up to a minute long.
+3. Your words are turned into text on your Mac and sent to that thread as your own message, as if you had typed them. Claude carries on from there, and its next recap listens again.
+
+What keeps it safe:
+
+- Nothing leaves your Mac except the text, which goes to the thread like anything you type. The recording is deleted right after it's transcribed.
+- Silence and background noise are never sent. Talking has to be clearly louder than the room for half a second, and what Whisper writes on silence ("[BLANK_AUDIO]", "Thanks for watching") is dropped.
+- Saying only "cancel", "never mind", "forget it", "cancela", "olvídalo" or "déjalo" drops the reply.
+- Typing in that thread while it listens or transcribes cancels the voice reply.
+- It listens only after a thread's main recap, never after a subagent's or a permission alert. Voice can't approve permissions: those still need a click.
+- It doesn't listen while another app uses a microphone (a call, dictation). While it listens, other threads' recaps wait, so nothing talks into the open mic.
+- With `/talkback only here`, only that thread listens.
+
+The microphone: it records from your default input. When that is Bluetooth headphones such as AirPods, it records from the Mac's built-in microphone instead, so the headphones don't drop into their low-quality call mode. The first time, macOS asks whether Claude may use the microphone.
+
+Setting it up: transcription runs on your Mac with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a speech model of about 550 MB, installed once:
+
+```bash
+brew install whisper.cpp
+mkdir -p ~/"Library/Application Support/talkback/models"
+curl -L -o ~/"Library/Application Support/talkback/models/ggml-large-v3-turbo-q5_0.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+```
+
+`/talkback listen on` checks for both and tells you what's missing. Any `ggml-*.bin` model in that folder works; a `turbo` one is used first. The large-v3-turbo model handles English and Spanish, names and coding terms well, and takes about a second per reply on Apple silicon. Whisper detects the language you speak, or uses `/talkback language` when that is set. It runs only for a reply: no server, no open port. To try it, run `/talkback listen test`. It speaks a line, listens once and shows what it heard, without sending anything.
+
+The log has a line for each reply: what was heard and whether it was sent, cancelled or dropped.
+
+## Numbers and IDs
 
 A recap is meant to be heard, so it never reads out IDs: no ticket keys or numbers, pull request, build or job numbers, commit hashes or ports. It says what the thing is instead: "the ticket", "your pull request", "the nightly build". Short versions are fine ("version 4.12"); of a long one you hear only the first two parts. Small counts stay ("three tests failed"), and big ones are rounded ("about fifteen thousand sessions").
 
@@ -126,4 +181,4 @@ Translation happens in the same Haiku call as the summary, so a language costs n
 
 ## Cost
 
-`summary smart` makes one Haiku request per spoken recap (each subagent's too, with `subagents on`), short answers included, a few hundred tokens and about a second before it speaks. It counts toward the session's usage. `summary quick` makes no model calls.
+`summary smart` makes one Haiku request per spoken recap (each subagent's too, with `subagents on`), short answers included, a few hundred tokens and about a second before it speaks. It counts toward the session's usage. `summary quick` makes no model calls. Replying by voice makes no model calls either: Whisper runs on your Mac. Threads silenced by `/talkback only here` make no calls.

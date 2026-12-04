@@ -21,6 +21,22 @@
 //   micFile a file whose presence stands for "a microphone is in use" (for tests)
 //   maxWait seconds a recap may wait before it is dropped (default 120)
 //   callFile a file whose presence stands for "the headphones are in call mode" (for tests)
+//   listen  after speaking, listen for a spoken reply (/talkback listen on):
+//           { file, start, quiet, max } records to `file` (CAF); `start` seconds
+//           to begin talking, `quiet` seconds of silence end it, `max` seconds of
+//           talking at most. `levels`: a list of dB levels, one per 0.1 s, to
+//           pretend to hear (for tests; nothing is recorded)
+//
+// Listening: a chime, then the mic records until you stop talking, then a
+// second tone. It holds the queue, so no other thread talks into the open mic,
+// and it is skipped while another app uses a microphone (a call, dictation).
+// Talking is a level (averaged over 0.3 s) 8 dB over the room's for half a
+// second in all. The room is measured before the chime, once the level meter
+// has settled (it starts high), and then is the quietest tenth heard; the
+// chime's own tail is skipped. It records from the default input,
+// except that when that is Bluetooth headphones it takes the Mac's built-in mic,
+// so AirPods don't drop into their phone profile. The last line printed is
+// "heard N.Ns" when you talked; talkback then transcribes the file.
 //
 // The queue: each recap writes a ticket into <root>/queue, named by the time it
 // joined, and rewrites it twice a second while it waits or speaks. The oldest
@@ -56,6 +72,7 @@
 ObjC.import('AVFoundation')
 ObjC.import('NaturalLanguage')
 ObjC.import('Foundation')
+ObjC.import('AppKit') // NSSound, for the listening chimes
 
 const TICK_SECONDS = 0.05
 const START_GRACE_SECONDS = 2 // for the synthesizer to start
@@ -358,6 +375,200 @@ function silentSpeaker(seconds) {
   }
 }
 
+// --- listening for a reply ------------------------------------------------------
+
+const LISTEN_TICK_SECONDS = 0.1
+const SPEECH_OVER_ROOM_DB = 8 // this much louder than the room: someone is talking
+const MIN_SPEECH_SECONDS = 0.5 // talking this long, in all, before it counts as a reply
+const SETTLE_SECONDS = 1.5 // the level meter starts high: wait this long at most for it to settle
+const ROOM_SECONDS = 0.3 // then the room's level, measured before the chime
+const CHIME_TAIL_SECONDS = 1.5 // the level meter falls back this slowly after the chime
+const ACCESS_WAIT_SECONDS = 30 // for the person to answer the first microphone prompt
+const AUTHORIZED = 3 // AVAuthorizationStatusAuthorized
+const NOT_DETERMINED = 0
+
+function playSound(name) {
+  try {
+    const sound = $.NSSound.soundNamed(name)
+    if (!sound.isNil()) sound.play
+  } catch (error) {
+    // a missing chime never stops the listening
+  }
+}
+
+// The input to record from: the default one, unless it is Bluetooth headphones
+// and the Mac has a built-in microphone.
+function listenDevice(Device) {
+  const preferred = Device.defaultDeviceWithMediaType($('soun'))
+  if (preferred.isNil()) return undefined
+  if (!BLUETOOTH_TRANSPORTS.includes(fourCharCode(Number(preferred.transportType)))) return preferred
+  const all = Device.devicesWithMediaType($('soun'))
+  for (let i = 0; i < all.count; i++) {
+    const device = all.objectAtIndex(i)
+    if (fourCharCode(Number(device.transportType)) === 'bltn') return device
+  }
+  return preferred
+}
+
+// Records from the microphone into a CAF file (WAV output stops after a few
+// milliseconds; talkback converts the CAF). The first time, macOS asks whether
+// Claude may use the microphone.
+function micRecorder(file) {
+  let session
+  let output
+  let isFinished = false
+  return {
+    start: () => {
+      const Device = $.NSClassFromString('AVCaptureDevice')
+      if (Device.isNil()) return 'no capture API'
+      let access = Number(Device.authorizationStatusForMediaType($('soun')))
+      if (access === NOT_DETERMINED) {
+        try {
+          Device.requestAccessForMediaTypeCompletionHandler($('soun'), () => {})
+        } catch (error) {
+          // the status below says how it went
+        }
+        const asked = now()
+        while (Number(Device.authorizationStatusForMediaType($('soun'))) === NOT_DETERMINED && now() - asked < ACCESS_WAIT_SECONDS) wait(0.2)
+        access = Number(Device.authorizationStatusForMediaType($('soun')))
+      }
+      if (access !== AUTHORIZED) return 'no microphone access (System Settings > Privacy & Security > Microphone: allow Claude)'
+      const device = listenDevice(Device)
+      if (device === undefined) return 'no microphone'
+      if ($.NSClassFromString('TalkbackRecordingDelegate').isNil()) {
+        ObjC.registerSubclass({
+          name: 'TalkbackRecordingDelegate',
+          methods: {
+            'captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:': {
+              types: ['void', ['id', 'id', 'id', 'id']],
+              implementation: () => {
+                isFinished = true
+              },
+            },
+          },
+        })
+      }
+      session = $.NSClassFromString('AVCaptureSession').alloc.init
+      const input = $.NSClassFromString('AVCaptureDeviceInput').deviceInputWithDeviceError(device, $())
+      if (input.isNil() || !session.canAddInput(input)) return 'could not open the microphone'
+      session.addInput(input)
+      output = $.NSClassFromString('AVCaptureAudioFileOutput').alloc.init
+      if (!session.canAddOutput(output)) return 'could not record'
+      session.addOutput(output)
+      session.startRunning
+      const opened = now()
+      while (!session.running && now() - opened < 2) wait(0.05)
+      const delegate = $.TalkbackRecordingDelegate.alloc.init
+      output.startRecordingToOutputFileURLOutputFileTypeRecordingDelegate($.NSURL.fileURLWithPath(file), $('com.apple.coreaudio-format'), delegate)
+      return undefined
+    },
+    name: () => 'mic',
+    // The input's average level now, in dB (-160 is silence); undefined before it flows.
+    level: () => {
+      const connections = output.connections
+      if (connections.count === 0) return undefined
+      const channels = connections.objectAtIndex(0).audioChannels
+      if (channels.count === 0) return undefined
+      const level = Number(channels.objectAtIndex(0).averagePowerLevel)
+      return level > -150 ? level : undefined
+    },
+    stop: () => {
+      if (output !== undefined) {
+        output.stopRecording
+        const stopped = now()
+        while (!isFinished && now() - stopped < 3) wait(0.05)
+      }
+      if (session !== undefined) session.stopRunning
+    },
+  }
+}
+
+// Pretends to hear `levels`, one per tick (for tests).
+function levelsRecorder(levels) {
+  let next = 0
+  return {
+    start: () => undefined,
+    name: () => 'levels',
+    level: () => (next < levels.length ? Number(levels[next++]) : -80),
+    stop: () => {},
+  }
+}
+
+// Seconds of talking heard, and a line for the log. `keepAlive` keeps this
+// recap's ticket fresh, so the queue stays held while the mic is open.
+function listenForReply(listen, keepAlive) {
+  const start = Number(listen.start) > 0 ? Number(listen.start) : 8
+  const quiet = Number(listen.quiet) > 0 ? Number(listen.quiet) : 2.5
+  const max = Number(listen.max) > 0 ? Number(listen.max) : 60
+  const isPretend = Array.isArray(listen.levels)
+  const recorder = isPretend ? levelsRecorder(listen.levels) : micRecorder(String(listen.file || ''))
+  const failure = recorder.start()
+  if (failure !== undefined) return { talked: 0, line: `did not listen: ${failure}` }
+  const tick = () => {
+    if (!isPretend) wait(LISTEN_TICK_SECONDS)
+    keepAlive()
+    return recorder.level()
+  }
+
+  // 1. How loud the room is, before the chime. The level meter starts high
+  // and falls for about a second, so first wait for it to settle.
+  const room = []
+  let previous
+  for (let settled = 0, waited = 0; settled < 3 && waited < SETTLE_SECONDS; waited += LISTEN_TICK_SECONDS) {
+    const level = tick()
+    if (level === undefined) continue
+    settled = previous !== undefined && Math.abs(level - previous) < 1.5 ? settled + 1 : 0
+    previous = level
+  }
+  for (let i = 0; i < ROOM_SECONDS / LISTEN_TICK_SECONDS; i++) {
+    const level = tick()
+    if (level !== undefined) room.push(level)
+  }
+  const roomBefore = room.length > 0 ? Math.min(...room) : -160
+
+  // 2. The chime, then listen. Until the meter is back near the room (1.5 s at
+  // most), what it hears is the chime: neither talking nor the room.
+  if (!isPretend) playSound('Tink')
+  const heard = []
+  let elapsed = 0 // seconds since the chime
+  let isChimeOver = false
+  let talked = 0
+  let lastSpeechAt
+  let firstSpeechAt
+  for (;;) {
+    const level = tick()
+    elapsed += LISTEN_TICK_SECONDS
+    if (level !== undefined) heard.push(level)
+    if (!isChimeOver && level !== undefined) isChimeOver = elapsed >= CHIME_TAIL_SECONDS || level <= roomBefore + 4
+    if (level !== undefined && isChimeOver) {
+      room.push(level)
+      // The room: the quietest tenth heard. Talking: the last three levels
+      // averaged (one click or bump isn't talking) that much louder.
+      const floor = [...room].sort((a, b) => a - b)[Math.floor((room.length - 1) / 10)]
+      const recent = heard.slice(-3)
+      const smooth = recent.reduce((sum, l) => sum + l, 0) / recent.length
+      if (smooth > floor + SPEECH_OVER_ROOM_DB) {
+        talked += LISTEN_TICK_SECONDS
+        lastSpeechAt = elapsed
+        if (firstSpeechAt === undefined) firstSpeechAt = elapsed
+      }
+    }
+    const hasTalked = talked >= MIN_SPEECH_SECONDS
+    if (hasTalked && elapsed - lastSpeechAt >= quiet) break
+    if (!hasTalked && elapsed >= start && (lastSpeechAt === undefined || elapsed - lastSpeechAt >= quiet)) break
+    if (firstSpeechAt !== undefined && elapsed - firstSpeechAt >= max) break
+  }
+  recorder.stop()
+  if (listen.trace) log(String(listen.trace), 'trace', `room ${room.slice(0, 4).map(Math.round).join(' ')}, levels ${heard.map(l => Math.round(l)).join(' ')}`)
+  const took = elapsed
+  if (talked < MIN_SPEECH_SECONDS) {
+    if (!isPretend) remove(String(listen.file || ''))
+    return { talked: 0, line: `listened ${took.toFixed(1)}s: heard nothing` }
+  }
+  if (!isPretend) playSound('Pop')
+  return { talked, line: `listened ${took.toFixed(1)}s: heard ${talked.toFixed(1)}s of talking` }
+}
+
 // --- one recap -----------------------------------------------------------------
 
 // What comes before the recap: its topic after a long turn ("About the VPN
@@ -486,7 +697,19 @@ function run(argv) {
     const during = events.slice(eventsBefore)
     log(root, thread, `done after ${(now() - startedAt).toFixed(1)}s${during.length > 0 ? ` (${during.join('; ')})` : ''}`)
     const said = options.dry ? ` "${spoken}" from ${startedAt.toFixed(2)} to ${now().toFixed(2)}` : ''
-    return [`${language} ${speaker.name}${opener === '' ? '' : ' with opener'}${said}`, ...events].join('; ')
+    const summary = [`${language} ${speaker.name}${opener === '' ? '' : ' with opener'}${said}`, ...events].join('; ')
+
+    // 4. Listen for a spoken reply, still holding the queue.
+    if (options.listen === undefined || options.listen === null || during.includes('cut at the time limit')) return summary
+    if (isMicInUse(options.micFile)) {
+      log(root, thread, 'did not listen: a microphone is in use')
+      return `${summary}\ndid not listen: a microphone is in use`
+    }
+    const reply = listenForReply(options.listen, () => {
+      if (now() - lastBeat >= HEARTBEAT_SECONDS) beat(true)
+    })
+    log(root, thread, reply.line)
+    return `${summary}\n${reply.line}${reply.talked > 0 ? `\nheard ${reply.talked.toFixed(1)}s` : ''}`
   } finally {
     remove(ticket)
   }
