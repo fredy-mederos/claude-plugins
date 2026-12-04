@@ -1,5 +1,5 @@
 {
   "name": "talkback",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Claude says a short spoken recap out loud when it finishes a turn, using the Mac's own voice, and you can answer out loud. Control it with /talkback."
 }

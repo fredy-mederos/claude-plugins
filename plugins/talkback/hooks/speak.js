@@ -179,6 +179,28 @@ function languageOf(text) {
   return language || 'en'
 }
 
+// The text's language when the recognizer is sure of it, else undefined.
+const SURE_LANGUAGE = 0.9
+const SURE_MIN_WORDS = 4
+function sureLanguageOf(text) {
+  if (text.split(/\s+/).length < SURE_MIN_WORDS) return undefined
+  const recognizer = $.NLLanguageRecognizer.alloc.init
+  recognizer.processString(text)
+  const hypotheses = ObjC.deepUnwrap(recognizer.languageHypothesesWithMaximum(1)) || {}
+  const [language, confidence] = Object.entries(hypotheses)[0] || []
+  return confidence >= SURE_LANGUAGE ? language : undefined
+}
+
+// The language whose voice reads the text: the locale talkback asked for,
+// unless the text is plainly in another language (a translation that did not
+// happen), so a Spanish voice never reads English. Returns [language, note].
+function voiceLanguageFor(text, locale) {
+  if (locale === '') return [languageOf(text), undefined]
+  const sure = sureLanguageOf(text)
+  if (sure === undefined || sure === locale.split('-')[0]) return [locale, undefined]
+  return [sure, `text is in ${sure}, not ${locale}`]
+}
+
 // --- the queue ---------------------------------------------------------------
 
 function ticketName() {
@@ -650,7 +672,8 @@ function run(argv) {
     if (last !== undefined && String(last.thread || '') !== thread && now() - Number(last.at || 0) < RECENT_SECONDS) {
       followsOther = true
     }
-    const language = (argv[1] || '').trim() || languageOf(text)
+    const [language, languageNote] = voiceLanguageFor(text, (argv[1] || '').trim())
+    if (languageNote !== undefined) events.push(languageNote)
     const opener = openerFor(String(options.intro || '').trim(), language.split('-')[0], followsOther, options.isLong === true)
     const spoken = opener === '' ? text : `${opener} ${text}`
 
