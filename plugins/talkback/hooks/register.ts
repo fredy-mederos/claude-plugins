@@ -584,12 +584,17 @@ async function toSpeech($: $, text: string, settings: Settings, agent?: string):
   const ask = agent === undefined
     ? `Say this reply out loud in ${limit.words}.`
     : `This is not a reply to the developer but the report a helper agent (its task: "${agent}") just handed back to the assistant, which is still working. Tell the developer that agent finished and what it found, in ${limit.words}, starting with something like "The ${agent} agent finished".`
+  // Said again last, next to the reply: a rule only in the system prompt was
+  // sometimes missed, and an English reply came back in English.
+  const inLanguage = settings.language === 'auto'
+    ? ''
+    : `\nWrite the intro and the speech in ${languageName(settings.language)} (${settings.language}), whatever language the reply and the requests are in.`
   const intro = `Also name the topic, for a developer juggling several conversations who may not remember which one this is: an intro of two to six words, like "About the VPN access:" or "About the iOS release:", in the same language as the speech. Name the task or project the conversation is about, taken from the requests and the reply, not its latest step ("About the iOS release", not "About the push"). The speech itself does not repeat it.`
   try {
     const reply = await $.model.complete({
       model: 'haiku',
       system: SYSTEM(settings.language, await listenerOf($, settings.name)),
-      prompt: `${ask}\n${intro}\nAnswer as <intro>...</intro> then <speech>...</speech>.\n\n${requestsBlock()}<reply>\n${text.slice(0, 12000)}\n</reply>`,
+      prompt: `${ask}\n${intro}\nAnswer as <intro>...</intro> then <speech>...</speech>.\n\n${requestsBlock()}<reply>\n${text.slice(0, 12000)}\n</reply>${inLanguage}`,
       maxTokens: 300,
       timeoutMs: 12000,
     })

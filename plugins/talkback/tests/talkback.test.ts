@@ -241,9 +241,10 @@ test('/talkback language sets a locale, refuses a non-locale, and auto turns tra
 })
 
 // Haiku as the tests need it: records each request's system prompt and answers `text`.
-function haiku(on: On, systems: string[], text = "Yes, this is doable.", isUp: () => boolean = () => true): void {
+function haiku(on: On, systems: string[], text = "Yes, this is doable.", isUp: () => boolean = () => true, prompts: string[] = []): void {
   on('model.complete', (_, e) => {
     systems.push(e.system ?? '')
+    prompts.push(e.prompt)
     return {
       value: isUp()
         ? { isAnswered: true, text, usage: USAGE_0 }
@@ -293,9 +294,10 @@ test('with a language set, the same one call writes the recap in that language, 
   mock.env(on, {})
   const calls: string[][] = []
   const systems: string[] = []
+  const prompts: string[] = []
   let isUp = true
   speakScriptArgs(on, calls)
-  haiku(on, systems, 'Sí, se puede hacer.', () => isUp)
+  haiku(on, systems, 'Sí, se puede hacer.', () => isUp, prompts)
   on('turn.complete', () => ({ text: '' }))
 
   await $.turn.complete({ answer: 'I told the user it is doable.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
@@ -306,6 +308,9 @@ test('with a language set, the same one call writes the recap in that language, 
 
   expect(systems.length).toBe(2)
   expect(systems[0]).toMatch(/Speak in .*Spanish.* \(es-ES\), translating the reply/)
+  // Said again as the prompt's last line, after the reply: once only in the
+  // system prompt, an English reply sometimes came back in English.
+  expect(prompts[0].trim().split('\n').at(-1)).toMatch(/^Write the intro and the speech in .*Spanish.* \(es-ES\), whatever language/)
   expect(systems[0]).toContain('Talk straight to the developer')
   // The second call failed: the answer as written, with no locale.
   expect(calls).toEqual([['Sí, se puede hacer.', 'es-ES'], ['All tests pass.']])
