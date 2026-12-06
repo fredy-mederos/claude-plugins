@@ -634,9 +634,18 @@ async function fixedLine($: $, text: string, settings: Settings): Promise<Spoken
   return spoken
 }
 
+// Set once this session gets a prompt relayed from a Project channel. Such a
+// session works for the Project's coordinator, so the engine marks it not
+// attended, yet in the desktop app you follow it like any other thread.
+let isProjectSession = false
+
+export function isProjectPrompt(e: { origin?: { kind: string }; text?: string }): boolean {
+  return e.origin?.kind === 'projects-relay' || /^\s*<(wake|relay)\s[^>]*>/.test(e.text ?? '')
+}
+
 async function isUnattended($: $): Promise<boolean> {
-  if ((await $.env.get('CLAUDE_CODE_SESSION_ATTENDED')) === '0') return true
   const entry = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? ''
+  if ((await $.env.get('CLAUDE_CODE_SESSION_ATTENDED')) === '0') return !(isProjectSession && entry === 'claude-desktop')
   return entry.startsWith('sdk-')
 }
 
@@ -829,6 +838,7 @@ async function runCommand($: $, args: string): Promise<string> {
 }
 
 export const register: Register = on => {
+  isProjectSession = false // a register is a fresh session's, or a reload's
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'talkback',
@@ -850,6 +860,7 @@ export const register: Register = on => {
   // message and the like start turns too, but they are not you: they neither
   // stop a recap nor count as a request when naming the topic.
   on('prompt.submit', ($, e, next) => {
+    if (isProjectPrompt(e)) isProjectSession = true
     if (isFromPerson(e)) {
       stop()
       if (e.command === undefined) rememberRequest(e.text)

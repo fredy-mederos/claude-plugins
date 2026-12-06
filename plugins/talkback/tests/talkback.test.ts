@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { cleanHeard, firstSentences, isCancel, isFromPerson, languageName, normalizeLocale, parseSpeaker, parseSpeech, plain, withoutIds } from '../hooks/register'
+import { cleanHeard, firstSentences, isCancel, isFromPerson, isProjectPrompt, languageName, normalizeLocale, parseSpeaker, parseSpeech, plain, withoutIds } from '../hooks/register'
 
 type On = Parameters<Parameters<typeof test>[1]>[1]
 
@@ -599,6 +599,51 @@ test("a background task's notification is not a request, and recaps from one thr
   expect(prompts[0]).toContain('Find why the iOS images do not load')
   expect(prompts[0]).not.toContain('task-notification')
   expect(calls).toEqual([['Recap 1.'], ['Recap 2.']])
+})
+
+test('a Project session speaks in the desktop app though the engine marks it unattended', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { CLAUDE_CODE_SESSION_ATTENDED: '0', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
+  const calls: string[][] = []
+  speakScriptArgs(on, calls)
+  account(on, [], 'Fredy Mederos')
+  on('model.complete', () => ({ value: { isAnswered: true, text: '<speech>Done.</speech>', usage: USAGE_0 } }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', () => ({ text: '' }))
+
+  // Before any Project prompt: an unattended run, silent.
+  await $.turn.complete({ answer: 'Scheduled job done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(2000)
+  expect(calls).toEqual([])
+
+  await $.prompt.submit({ text: '<relay from="coordinator" session="s1">Do the next step</relay>', origin: { kind: 'projects-relay' } } as never)
+  await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: 't2', reason: 'answer' })
+  await clock.advance(2000)
+  expect(calls).toEqual([['Done.']])
+})
+
+test('a Project prompt outside the desktop app stays silent when unattended', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.store(on)
+  mock.env(on, { CLAUDE_CODE_SESSION_ATTENDED: '0', CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' })
+  const calls: string[][] = []
+  speakScriptArgs(on, calls)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.prompt.submit({ text: '<wake reason="mention">Hi</wake>' })
+  await $.turn.complete({ answer: 'Done.', durationMs: 5000, isAborted: false, turnId: 't1', reason: 'answer' })
+  await clock.advance(2000)
+  expect(calls).toEqual([])
+})
+
+test('Project prompts are told by their origin or their wake and relay tags', () => {
+  expect(isProjectPrompt({ origin: { kind: 'projects-relay' }, text: 'x' })).toBe(true)
+  expect(isProjectPrompt({ text: '<wake reason="mention" current-time="now">\n<project id="chan_1">' })).toBe(true)
+  expect(isProjectPrompt({ text: '<relay from="coordinator" session="s">do it</relay>' })).toBe(true)
+  expect(isProjectPrompt({ text: 'wake me at 9' })).toBe(false)
+  expect(isProjectPrompt({ origin: { kind: 'task-notification' }, text: '<task-notification>x' })).toBe(false)
 })
 
 // The speaker file in memory: what /talkback only here writes, every thread reads.

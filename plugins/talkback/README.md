@@ -18,7 +18,7 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add 
 
 | When | What happens |
 |---|---|
-| Claude's main turn ends (`turn.complete`) | The final answer becomes one or two spoken sentences and is read aloud. Interrupted turns and unattended runs (scheduled tasks, `claude -p`, SDK) stay silent, and so do subagents unless `subagents` is on. |
+| Claude's main turn ends (`turn.complete`) | The final answer becomes one or two spoken sentences and is read aloud. Interrupted turns and unattended runs (scheduled tasks, `claude -p`, SDK) stay silent, and so do subagents unless `subagents` is on. A session a Project channel drives speaks in the desktop app, though Claude Code marks it unattended: you follow it like any other thread. |
 | `summary smart` (default) | One Haiku call per recap does it all: summarizes the answer, says it to you directly in the first person, and writes it in your `language` when one is set. Outcome first, no code, paths or URLs, and any question to you kept at the end. If the call fails, it falls back to `quick`. |
 | `summary quick` | No model call: the answer's first sentences as written, with markdown, code, links and paths removed. No translation, no rewording. |
 | `language` set to a locale | The Haiku call writes the recap in that language, even when Claude answered in another one, and the locale picks that language's voice. With `auto` (the default) it stays in the answer's language. |
