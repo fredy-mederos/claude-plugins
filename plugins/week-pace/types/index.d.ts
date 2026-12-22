@@ -1,6 +1,6 @@
-/** The last reading of the seven_day rate-limit window. */
+/** The last reading of one rate-limit window. */
 export type Reading = {
-  /** Percent of the weekly limit used, 0-100. */
+  /** Percent of the window's limit used, 0-100. */
   percentUsed: number
   /** When the window resets, ms since the epoch. */
   resetsAt: number
@@ -8,11 +8,17 @@ export type Reading = {
   seenAt: number
 }
 
+/** The two windows of a subscription; null until one has been read. */
+export type Readings = {
+  fiveHour: Reading | null
+  week: Reading | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'week-pace': {
-      reading: Reading | null
-      /** The minute the bar was last redrawn for, so the pace line moves on its own. */
+      readings: Readings
+      /** The minute the bars were last redrawn for, so the pace marks move on their own. */
       tick: number
     }
   }

@@ -28,8 +28,8 @@
     {
       "name": "week-pace",
       "source": "./plugins/week-pace",
-      "version": "0.2.0",
-      "description": "Week pace: a bar above the prompt with how much of your weekly limit you've used against how much of the week has gone by, whether you're ahead of pace or behind, and how much a day you have left. Runs alongside any theme."
+      "version": "0.3.0",
+      "description": "Week pace: two thin bars above the prompt, side by side: how much of the 5-hour and weekly limits you've used, each with a mark where you'd be at an even pace, so you see at a glance whether you're under or over it. Runs alongside any theme."
     }
   ]
 }

@@ -1,12 +1,13 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { WEEK_MS, cells, formatLeft, pace, runs, toReading } from '../hooks/pace'
+import { FIVE_HOURS_MS, WEEK_MS, fiveHourPace, merge, runs, weekPace } from '../hooks/pace'
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
-// Sunday 30 Nov 2026, 20:00 UTC: when the week starts.
+// Monday 30 Nov 2026, 20:00 UTC: when the week starts.
 const WEEK_START = Date.UTC(2026, 10, 30, 20)
 const RESET = WEEK_START + WEEK_MS
+const NONE = { fiveHour: null, week: null }
 
 const BAND = {
   plugin: 'week-pace',
@@ -22,60 +23,76 @@ const BAND = {
   },
 } as const
 
-function limits(percentUsed: number) {
+function limits(fiveHour: number, week: number, fiveHourReset: number) {
   return [
-    { kind: 'five_hour', percentUsed: 50, resetsAt: new Date(WEEK_START + 3 * HOUR).toISOString() },
-    { kind: 'seven_day', percentUsed, resetsAt: new Date(RESET).toISOString() },
+    { kind: 'five_hour', percentUsed: fiveHour, resetsAt: new Date(fiveHourReset).toISOString() },
+    { kind: 'seven_day', percentUsed: week, resetsAt: new Date(RESET).toISOString() },
   ]
 }
 
-test('the pace line is how much of the week has gone by', async () => {
-  // Tuesday 08:00 UTC: 1.5 days of 7 have gone by.
-  const now = WEEK_START + 36 * HOUR
-  const p = pace({ percentUsed: 30, resetsAt: RESET, seenAt: now }, now)
-  expect(Math.round(p.expected * 10) / 10).toBe(21.4)
-  expect(p.status).toBe('ahead')
-  expect(Math.round(p.diff)).toBe(9)
-  // 70% left over 5.5 days.
-  expect(Math.round(p.perDay * 10) / 10).toBe(12.7)
-  expect(formatLeft(p.msLeft)).toBe('5d12h')
-})
+function week(percentUsed: number, now: number) {
+  return weekPace({ percentUsed, resetsAt: RESET, seenAt: now }, now)
+}
 
-test('under the line is behind, near it is on pace', async () => {
+test('the mark is how much of the window has gone by', async () => {
   const now = WEEK_START + 3.5 * DAY
-  expect(pace({ percentUsed: 30, resetsAt: RESET, seenAt: now }, now).status).toBe('behind')
-  expect(pace({ percentUsed: 51, resetsAt: RESET, seenAt: now }, now).status).toBe('onPace')
+  expect(week(30, now).expected).toBe(50)
+  const fiveHour = { percentUsed: 30, resetsAt: now + 4 * HOUR, seenAt: now }
+  expect(Math.round(fiveHourPace(fiveHour, now).expected ?? -1)).toBe(20)
 })
 
-test('a reading from before the reset counts as a fresh week', async () => {
-  const now = RESET + 2 * HOUR
-  const p = pace({ percentUsed: 90, resetsAt: RESET, seenAt: RESET - HOUR }, now)
-  expect(p.isStale).toBe(true)
-  expect(p.used).toBe(0)
-  expect(formatLeft(p.msLeft)).toBe('6d22h')
-})
-
-test('the bar marks the pace line and colours what is past it', async () => {
+test('the status says how far over the mark the use is', async () => {
   const now = WEEK_START + 3.5 * DAY
-  const p = pace({ percentUsed: 80, resetsAt: RESET, seenAt: now }, now)
-  const bar = runs(cells(p, 10))
-  expect(bar).toEqual([
-    { cell: 'onPace', length: 5 },
+  expect(week(0, now).status).toBe('under')
+  expect(week(52, now).status).toBe('under')
+  expect(week(55, now).status).toBe('over')
+  expect(week(60, now).status).toBe('farOver')
+  expect(week(130, now).used).toBe(100)
+  expect(week(100, RESET - HOUR).status).toBe('farOver')
+})
+
+test('after a reset the week starts over, and the five hours wait for a message', async () => {
+  const now = RESET + DAY
+  const reading = { percentUsed: 90, resetsAt: RESET, seenAt: RESET - HOUR }
+  expect(weekPace(reading, now).used).toBe(0)
+  expect(Math.round(weekPace(reading, now).expected ?? -1)).toBe(14)
+  expect(fiveHourPace(reading, now)).toEqual({ used: 0, expected: null, status: 'under' })
+})
+
+test('the bar is always as wide as asked, with one mark while a window runs', async () => {
+  const now = WEEK_START + 3.5 * DAY
+  expect(runs(week(80, now), 10)).toEqual([
+    { cell: 'fill', length: 5 },
     { cell: 'mark', length: 1 },
-    { cell: 'over', length: 2 },
-    { cell: 'empty', length: 2 },
+    { cell: 'fill', length: 2 },
+    { cell: 'track', length: 2 },
+  ])
+  expect(runs(week(1, WEEK_START + 6.99 * DAY), 10)).toEqual([
+    { cell: 'fill', length: 1 },
+    { cell: 'track', length: 8 },
+    { cell: 'mark', length: 1 },
+  ])
+  expect(runs({ used: 0, expected: null, status: 'under' }, 10)).toEqual([{ cell: 'track', length: 10 }])
+  expect(runs({ used: 100, expected: 100, status: 'under' }, 10)).toEqual([
+    { cell: 'fill', length: 9 },
+    { cell: 'mark', length: 1 },
   ])
 })
 
-test('only the seven_day window is read', async () => {
-  expect(toReading([{ kind: 'five_hour', percentUsed: 10, resetsAt: '2026-12-01T00:00:00Z' }], 0)).toBe(null)
-  expect(toReading(limits(30), 5)).toEqual({ percentUsed: 30, resetsAt: RESET, seenAt: 5 })
+test('a window missing from the limits keeps its last reading', async () => {
+  const first = merge(NONE, limits(10, 30, WEEK_START + FIVE_HOURS_MS), 5)
+  expect(first.week).toEqual({ percentUsed: 30, resetsAt: RESET, seenAt: 5 })
+  const second = merge(first, [{ kind: 'five_hour', percentUsed: 12, resetsAt: new Date(RESET).toISOString() }], 6)
+  expect(second.fiveHour?.percentUsed).toBe(12)
+  expect(second.week).toEqual(first.week)
+  expect(merge(NONE, [{ kind: 'seven_day', percentUsed: 0 }], 5)).toEqual(NONE)
 })
 
-test('the band shows the week after a measurement, on terminal and desktop', async ($, on) => {
-  mock.clock(on, { now: WEEK_START + 36 * HOUR })
+test('the band shows both windows after a measurement, on terminal and desktop', async ($, on) => {
+  const now = WEEK_START + 36 * HOUR
+  mock.clock(on, { now })
   mock.store(on)
-  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
 
@@ -87,26 +104,32 @@ test('the band shows the week after a measurement, on terminal and desktop', asy
     await empty.unmount()
   }
 
-  await $.session.measure({ context: {}, rateLimits: limits(30), changed: ['rateLimits'] } as never)
+  await $.session.measure({
+    context: {},
+    rateLimits: limits(42, 30, now + 2 * HOUR),
+    changed: ['rateLimits'],
+  } as never)
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text', text: /%$/ }))?.text).toBe(' 30%')
-    expect((await ui.find({ type: 'Text', text: /\+/ }))?.text).toBe(' +9')
-    expect((await ui.find({ type: 'Text', text: /\/d/ }))?.text).toBe(' · 13%/d')
-    expect((await ui.find({ type: 'Text', text: /↻/ }))?.text).toBe(' · ↻5d12h')
-    await ui.unmount()
+    for (const bodyColumns of [40, 60, 120]) {
+      const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns }, surface })
+      for (const text of ['5h', '42%', '7d', '30%']) {
+        expect((await ui.find({ type: 'Text', text: new RegExp(`^${text}$`) }))?.text).toBe(text)
+      }
+      await ui.unmount()
+    }
   }
 })
 
-test('a new session shows the last stored reading before any turn', async ($, on) => {
+test('a new session shows the week stored by 0.2.0 before any turn', async ($, on) => {
   mock.clock(on, { now: WEEK_START + 3.5 * DAY })
   mock.store(on, { 'reading-1': { percentUsed: 20, resetsAt: RESET, seenAt: WEEK_START + DAY } })
-  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [] } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /−/ }))?.text).toBe(' −30')
+  expect((await ui.find({ type: 'Text', text: /%/ }))?.text).toBe('20%')
+  expect(await ui.find({ type: 'Text', text: /5h/ })).toBe(undefined)
   await ui.unmount()
 })

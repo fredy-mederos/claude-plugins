@@ -1,20 +1,16 @@
 # Week Pace
 
-A bar above the prompt that answers "am I spending my weekly limit too fast?".
+Two thin bars above the prompt that answer "am I spending my limits too fast?": the 5-hour window and the week, side by side.
 
 ```
-██████┃█░░░░░░░░░░░░ 32% +10 · 12%/d · ↻5d11h
+5h ━━━━━━━━━━────│───────── 42%    7d ━━━━━━━━│───────────── 31%
 ```
 
-- The bar is the whole week's limit (the `seven_day` window of a Claude subscription).
-- The fill is what you've used. The `┃` is the pace line: where you'd be if you spent the limit evenly over the week, which is how much of the week has gone by since the last reset.
-- Fill past the `┃` is red: you're ahead of pace. A faint green stretch before it is what you could still have spent by now.
-- `32%`: what you've used.
-- `+10` / `−8` / `=`: points above or below the pace line (within 2 counts as on pace). Red from +10, orange below that, green when you're under.
-- `12%/d`: what's left divided by the days until the reset, to end the week right at 100%.
-- `↻5d11h`: time until the window resets.
+- The fill and the number are what you've used of each limit.
+- The `│` is the pace mark: where you'd be if you spent the limit evenly, which is how much of the window has gone by.
+- Fill short of the mark is blue: you're under the pace (up to 2 points over counts as on it). Past it, orange; 10 points past it or more, or with nothing left, red.
 
-The reading comes from Claude Code after each turn. The last one is kept, so a new session shows the bar straight away, and the pace line moves every minute between turns. Off a subscription (API key) there is no weekly window and nothing is drawn. On narrow windows the bar is shorter and the last two parts are left out.
+The readings come from Claude Code after each turn. The last ones are kept, so a new session shows the bars straight away, and the marks move every minute between turns. When the five hours run out, that bar is empty and has no mark until the next message starts a new window. Off a subscription (API key) there are no windows and nothing is drawn. On narrow windows the bars are shorter.
 
 It isn't a theme, so it runs alongside whichever theme you have on (Matrix Rain included).
 

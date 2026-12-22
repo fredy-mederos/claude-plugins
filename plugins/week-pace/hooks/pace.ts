@@ -1,100 +1,82 @@
-// The weekly pace: pure functions, no engine. The register module feeds them
-// the last reading of the seven_day window and the time, and draws the result.
+// The pace of a rate-limit window: pure functions, no engine. The register
+// module feeds them the last readings and the time, and draws the result.
 
-import type { Reading } from '../types'
+import type { Reading, Readings } from '../types'
 
-export const WEEK_MS = 7 * 24 * 60 * 60 * 1000
-const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+export const FIVE_HOURS_MS = 5 * HOUR_MS
+export const WEEK_MS = 7 * 24 * HOUR_MS
 
-// Within this many points of the pace line counts as on pace.
+// Within this many points of the pace mark counts as on pace.
 const TOLERANCE = 2
+// From this many points over it, it is far over.
+const FAR = 10
 
-export type Status = 'ahead' | 'behind' | 'onPace'
+/** 'under' covers being on pace: nothing to worry about. */
+export type Status = 'under' | 'over' | 'farOver'
 
 export type Pace = {
-  /** Percent of the weekly limit used, 0-100. */
+  /** Percent of the limit used, 0-100. */
   used: number
-  /** Percent of the week gone by: what using it evenly would have spent by now. */
-  expected: number
-  /** used - expected: over the pace when positive. */
-  diff: number
+  /**
+   * Percent of the window gone by: what using it evenly would have spent by
+   * now. Null when no window is running, so there is no pace to compare with.
+   */
+  expected: number | null
   status: Status
-  /** Percent left per day to finish the week right at 100. */
-  perDay: number
-  /** Milliseconds until the window resets. */
-  msLeft: number
-  /** True when the window has reset since the reading: used is 0 until a new one. */
-  isStale: boolean
 }
 
-/** Reads a seven_day rate-limit window into a Reading, or null when it is not one. */
-export function toReading(
-  limits: readonly { kind: string; percentUsed: number; resetsAt?: string }[],
-  now: number,
-): Reading | null {
-  const week = limits.find(l => l.kind === 'seven_day')
-  if (week === undefined || week.resetsAt === undefined) return null
-  const resetsAt = Date.parse(week.resetsAt)
+type Limits = readonly { kind: string; percentUsed: number; resetsAt?: string }[]
+
+function toReading(limits: Limits, kind: string, now: number): Reading | null {
+  const limit = limits.find(l => l.kind === kind)
+  if (limit === undefined || limit.resetsAt === undefined) return null
+  const resetsAt = Date.parse(limit.resetsAt)
   if (!Number.isFinite(resetsAt)) return null
-  return { percentUsed: week.percentUsed, resetsAt, seenAt: now }
+  return { percentUsed: limit.percentUsed, resetsAt, seenAt: now }
 }
 
-/** Where the week stands at `now`, from the last reading. */
-export function pace(reading: Reading, now: number): Pace {
+/** The last readings brought up to date; a window missing from `limits` keeps its last one. */
+export function merge(last: Readings, limits: Limits, now: number): Readings {
+  return {
+    fiveHour: toReading(limits, 'five_hour', now) ?? last.fiveHour,
+    week: toReading(limits, 'seven_day', now) ?? last.week,
+  }
+}
+
+/** Where the week stands at `now`. Weeks follow each other, so a past reset means a fresh week. */
+export function weekPace(reading: Reading, now: number): Pace {
+  if (now < reading.resetsAt) return pace(reading.percentUsed, reading.resetsAt, WEEK_MS, now)
   let resetsAt = reading.resetsAt
-  let used = reading.percentUsed
-  const isStale = now >= resetsAt
-  if (isStale) {
-    // The window rolled over since the reading: a fresh week, nothing used yet.
-    while (resetsAt <= now) resetsAt += WEEK_MS
-    used = 0
-  }
-
-  const msLeft = resetsAt - now
-  const elapsed = WEEK_MS - msLeft
-  const expected = clamp((elapsed / WEEK_MS) * 100, 0, 100)
-  const diff = used - expected
-  const status: Status = diff > TOLERANCE ? 'ahead' : diff < -TOLERANCE ? 'behind' : 'onPace'
-  const daysLeft = Math.max(msLeft / DAY_MS, 1 / 24)
-  const perDay = Math.max(0, 100 - used) / daysLeft
-
-  return { used: clamp(used, 0, 100), expected, diff, status, perDay, msLeft, isStale }
+  while (resetsAt <= now) resetsAt += WEEK_MS
+  return pace(0, resetsAt, WEEK_MS, now)
 }
 
-/** "5d12h", "3h20m", "45m". */
-export function formatLeft(ms: number): string {
-  const minutes = Math.max(0, Math.round(ms / 60000))
-  const d = Math.floor(minutes / 1440)
-  const h = Math.floor((minutes % 1440) / 60)
-  const m = minutes % 60
-  if (d > 0) return `${d}d${h}h`
-  if (h > 0) return `${h}h${m}m`
-  return `${m}m`
+/** Where the five hours stand at `now`. The next window only starts with the next message. */
+export function fiveHourPace(reading: Reading, now: number): Pace {
+  if (now >= reading.resetsAt) return { used: 0, expected: null, status: 'under' }
+  return pace(reading.percentUsed, reading.resetsAt, FIVE_HOURS_MS, now)
 }
 
-export type Cell = 'onPace' | 'over' | 'gap' | 'empty' | 'mark'
-
-/**
- * The bar as `width` cells: filled up to the pace line in the "fine" colour,
- * filled past it in the "over" colour, the stretch you could still have spent
- * as a gap, the rest empty, and one cell marking where the pace line is now.
- */
-export function cells(p: Pace, width: number): Cell[] {
-  const usedAt = Math.round((p.used / 100) * width)
-  const markAt = Math.min(width - 1, Math.floor((p.expected / 100) * width))
-  const out: Cell[] = []
-  for (let i = 0; i < width; i += 1) {
-    if (i === markAt) out.push('mark')
-    else if (i < usedAt) out.push(i < markAt ? 'onPace' : 'over')
-    else out.push(i < markAt ? 'gap' : 'empty')
-  }
-  return out
+function pace(percentUsed: number, resetsAt: number, length: number, now: number): Pace {
+  const used = clamp(percentUsed)
+  const expected = clamp((1 - (resetsAt - now) / length) * 100)
+  const over = used - expected
+  // With nothing left there is no pace to keep, even at the end of the window.
+  const status: Status = over >= FAR || used >= 100 ? 'farOver' : over > TOLERANCE ? 'over' : 'under'
+  return { used, expected, status }
 }
 
-/** Runs of equal cells, so the bar is drawn as a few Texts, not one per cell. */
-export function runs(list: Cell[]): { cell: Cell; length: number }[] {
+export type Cell = 'fill' | 'track' | 'mark'
+
+/** The bar as runs of equal cells, `width` in all, with one cell for the pace mark. */
+export function runs(p: Pace, width: number): { cell: Cell; length: number }[] {
+  // Anything used shows at least one cell.
+  const usedAt = p.used > 0 ? Math.max(1, Math.round((p.used / 100) * width)) : 0
+  const markAt = p.expected === null ? -1 : Math.min(width - 1, Math.floor((p.expected / 100) * width))
   const out: { cell: Cell; length: number }[] = []
-  for (const cell of list) {
+  for (let i = 0; i < width; i += 1) {
+    const cell: Cell = i === markAt ? 'mark' : i < usedAt ? 'fill' : 'track'
     const last = out[out.length - 1]
     if (last !== undefined && last.cell === cell) last.length += 1
     else out.push({ cell, length: 1 })
@@ -102,6 +84,6 @@ export function runs(list: Cell[]): { cell: Cell; length: number }[] {
   return out
 }
 
-function clamp(n: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, n))
+function clamp(n: number): number {
+  return Math.min(100, Math.max(0, n))
 }

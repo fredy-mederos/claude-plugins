@@ -1,6 +1,6 @@
 {
   "name": "week-pace",
-  "version": "0.2.0",
-  "description": "A bar above the prompt with how much of the weekly limit you've used against how much of the week has gone by: ahead of pace or behind, and how much a day is left.",
+  "version": "0.3.0",
+  "description": "Two thin bars above the prompt, side by side: how much of the 5-hour and weekly limits you've used, each with a mark where you'd be at an even pace, so you see at a glance whether you're under or over it.",
   "types": "./types/index.d.ts"
 }

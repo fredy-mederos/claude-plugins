@@ -1,71 +1,68 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Reading } from '../types'
-import { cells, formatLeft, pace, runs, toReading } from './pace'
-import type { Cell, Pace } from './pace'
+import type { Reading, Readings } from '../types'
+import { fiveHourPace, merge, runs, weekPace } from './pace'
+import type { Cell, Pace, Status } from './pace'
 
-// week-pace: a row above the prompt with the weekly limit as a bar.
+// week-pace: a row above the prompt with the two limits as thin bars.
 //
-//   ██████┃█░░░░░░░░░░░░ 32% +10 · 12%/d · ↻5d 11h
+//   5h ━━━━━━│━────────── 42%    7d ━━━───│────────── 18%
 //
-// The bar is the whole week's limit. Its fill is what you've used; the ┃ is
-// where you'd be if you spent it evenly over the week (how much of the week
-// has gone by). Fill past the ┃ is red: you are ahead of the pace. Room before
-// it is what you could still have spent by now. Then: percent used, points
-// above (+) or below (−) the pace line, percent a day left until the reset,
-// and time to the reset.
+// The fill is what you've used; the │ is where you'd be if you spent the limit
+// evenly over the window (how much of it has gone by). The fill's colour says
+// the same: blue up to the mark, orange past it, red far past it.
 //
-// Data: session.measure hands the seven_day rate-limit window after each
-// turn (percent used, when it resets). The last reading lives in $.store so
-// a new session shows it at once, and a one-minute timer moves the pace line
-// between turns. Off a subscription there is no window and nothing is drawn.
+// Data: session.measure hands the rate-limit windows after each turn. The last
+// readings live in $.store so a new session shows them at once, and a
+// one-minute timer moves the marks between turns. Off a subscription there are
+// no windows and nothing is drawn.
 
 type $ = EngineInterface
 
-// Change the key when Reading changes shape: stored values outlive reloads.
-const STORE_KEY = 'reading-1'
+// Change the key when Readings changes shape: stored values outlive reloads.
+const STORE_KEY = 'readings-2'
+// Up to 0.2.0: the week's Reading alone.
+const OLD_STORE_KEY = 'reading-1'
 const MINUTE = 60_000
 
-const reading = atom({ plugin: 'week-pace', key: 'reading' } as const, null)
+const NONE: Readings = { fiveHour: null, week: null }
+
+const readings = atom({ plugin: 'week-pace', key: 'readings' } as const, NONE)
 const tick = atom({ plugin: 'week-pace', key: 'tick' } as const, 0)
 
-const GLYPH: Record<Cell, string> = { onPace: '█', over: '█', gap: '░', empty: '░', mark: '┃' }
-const COLOR: Record<Cell, 'success' | 'error' | 'inactive' | 'text'> = {
-  onPace: 'success',
-  over: 'error',
-  gap: 'success',
-  empty: 'inactive',
-  mark: 'text',
+const GLYPH: Record<Cell, string> = { fill: '━', track: '─', mark: '│' }
+const COLOR: Record<Status, 'suggestion' | 'warning' | 'error'> = {
+  under: 'suggestion',
+  over: 'warning',
+  farOver: 'error',
 }
 
-async function remember($: $, next: Reading): Promise<void> {
-  await update($, reading, () => next)
-  await $.store.set(STORE_KEY, next)
-}
-
-function isReading(v: unknown): v is Reading {
-  if (v === null || typeof v !== 'object') return false
+function asReading(v: unknown): Reading | null {
+  if (v === null || typeof v !== 'object') return null
   const r = v as Record<string, unknown>
-  return typeof r.percentUsed === 'number' && typeof r.resetsAt === 'number' && typeof r.seenAt === 'number'
+  const isReading =
+    typeof r.percentUsed === 'number' && typeof r.resetsAt === 'number' && typeof r.seenAt === 'number'
+  return isReading ? (v as Reading) : null
 }
 
-function statusText(p: Pace): { text: string; color: 'success' | 'warning' | 'error' | 'subtle' } {
-  const points = Math.round(Math.abs(p.diff))
-  if (p.status === 'ahead') return { text: `+${points}`, color: points >= 10 ? 'error' : 'warning' }
-  if (p.status === 'behind') return { text: `−${points}`, color: 'success' }
-  return { text: '=', color: 'subtle' }
+async function stored($: $): Promise<Readings> {
+  const v = await $.store.get(STORE_KEY)
+  if (v !== null && typeof v === 'object') {
+    const r = v as Record<string, unknown>
+    return { fiveHour: asReading(r.fiveHour), week: asReading(r.week) }
+  }
+  return { fiveHour: null, week: asReading(await $.store.get(OLD_STORE_KEY)) }
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    const { rateLimits } = await $.session.usage()
     const now = await $.clock.now()
-    const stored = await $.store.get(STORE_KEY)
-    const fresh = toReading((await $.session.usage()).rateLimits, now)
-    if (fresh !== null) await remember($, fresh)
-    else if (isReading(stored)) await update($, reading, () => stored)
+    const last = await stored($)
+    await update($, readings, () => merge(last, rateLimits, now))
 
-    // The pace line moves with the clock, not only when a turn ends.
+    // The marks move with the clock, not only when a turn ends.
     $.clock.every(MINUTE, () => {
       void update($, tick, n => n + 1)
     })
@@ -74,34 +71,69 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('rateLimits')) {
-      const fresh = toReading(e.rateLimits, await $.clock.now())
-      if (fresh !== null) await remember($, fresh)
+      const now = await $.clock.now()
+      const fresh = merge(await read($, readings), e.rateLimits, now)
+      await update($, readings, () => fresh)
+      await $.store.set(STORE_KEY, fresh)
     }
     return next(e)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const last = await read($, reading)
+    const { fiveHour, week } = await read($, readings)
     await read($, tick)
-    if (last === null || e.props.hasSurvey) return next(e)
+    if ((fiveHour === null && week === null) || e.props.hasSurvey) return next(e)
 
-    const p = pace(last, await $.clock.now())
+    const now = await $.clock.now()
     const columns = e.props.bodyColumns
-    const width = columns >= 80 ? 20 : 12
-    const status = statusText(p)
+    const width = columns >= 80 ? 24 : columns >= 50 ? 14 : 8
     const { Box, Text } = $.ui.resolve(e)
 
+    // The terminal draws whole cells, so its thin line is made of characters;
+    // elsewhere a Box can be a fraction of a row high.
+    const line = (p: Pace) =>
+      e.surface === 'terminal' ? (
+        <Box>
+          {runs(p, width).map((run, i) => (
+            <Text
+              key={`r${i}`}
+              color={run.cell === 'fill' ? COLOR[p.status] : run.cell === 'mark' ? 'text' : 'inactive'}
+              dimColor={run.cell === 'track'}
+            >
+              {GLYPH[run.cell].repeat(run.length)}
+            </Text>
+          ))}
+        </Box>
+      ) : (
+        <Box width={width} height={1} alignItems="center">
+          <Box width="100%" height={0.2} backgroundColor="promptBorder">
+            <Box width={`${Math.round(p.used)}%`} height={0.2} backgroundColor={COLOR[p.status]} />
+          </Box>
+          {p.expected === null ? null : (
+            <Box
+              position="absolute"
+              left={(p.expected / 100) * (width - 0.25)}
+              top={0.2}
+              width={0.25}
+              height={0.6}
+              backgroundColor="text"
+            />
+          )}
+        </Box>
+      )
+
+    const meter = (label: string, p: Pace) => (
+      <Box key={label} gap={1} alignItems="center">
+        <Text color="subtle">{label}</Text>
+        {line(p)}
+        <Text color="subtle">{Math.round(p.used)}%</Text>
+      </Box>
+    )
+
     return (
-      <Box flexDirection="row">
-        {runs(cells(p, width)).map((run, i) => (
-          <Text key={`b${i}`} color={COLOR[run.cell]} dimColor={run.cell === 'gap'} bold={run.cell === 'mark'}>
-            {GLYPH[run.cell].repeat(run.length)}
-          </Text>
-        ))}
-        <Text bold> {Math.round(p.used)}%</Text>
-        <Text color={status.color}> {status.text}</Text>
-        {columns >= 60 ? <Text color="subtle"> · {Math.round(p.perDay)}%/d</Text> : null}
-        {columns >= 70 ? <Text color="subtle"> · ↻{formatLeft(p.msLeft)}</Text> : null}
+      <Box flexDirection="row" gap={columns >= 50 ? 4 : 2}>
+        {fiveHour === null ? null : meter('5h', fiveHourPace(fiveHour, now))}
+        {week === null ? null : meter('7d', weekPace(week, now))}
       </Box>
     )
   })
