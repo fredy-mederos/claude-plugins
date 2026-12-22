@@ -1,6 +1,6 @@
 # Week Pace
 
-Two thin bars above the prompt that answer "am I spending my limits too fast?": the 5-hour window and the week, side by side.
+Two thin bars above the prompt that answer "am I spending my limits too fast?": the 5-hour window on the left and the week on the right.
 
 ```
 5h ━━━━━━━━━━────│───────── 42%    7d ━━━━━━━━│───────────── 31%

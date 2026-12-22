@@ -152,7 +152,7 @@ export const register: Register = on => {
     )
 
     return (
-      <Box flexDirection="row" gap={columns >= 50 ? 4 : 2}>
+      <Box flexDirection="row" width="100%" justifyContent="space-between" gap={2}>
         {fiveHour === null ? null : meter('5h', fiveHourPace(fiveHour, now))}
         {week === null ? null : meter('7d', weekPace(week, now))}
       </Box>
