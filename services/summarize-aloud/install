@@ -1,0 +1,34 @@
+#!/bin/bash
+# install             put "Summarize aloud" in the Services menu (run it again to update)
+# install --uninstall take it out
+#
+# Copies the script and talkback's speak.js to one fixed place, so the service
+# keeps working when the plugin updates or this repository moves.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+speak=$here/../../plugins/talkback/hooks/speak.js
+app="$HOME/Library/Application Support/talkback/summarize-aloud"
+service="$HOME/Library/Services/Summarize aloud.workflow"
+
+# Never touch a service of the same name that isn't this one.
+if [[ -e $service ]] && ! grep -q 'talkback/summarize-aloud/summarize-aloud' "$service/Contents/document.wflow" 2>/dev/null; then
+  echo "$service is already there and isn't this service. Rename or remove it first." >&2
+  exit 1
+fi
+
+refresh() { /System/Library/CoreServices/pbs -update 2>/dev/null || true; }
+
+if [[ ${1:-} == --uninstall ]]; then
+  rm -rf "$service" "$app"
+  refresh
+  echo 'Removed "Summarize aloud".'
+  exit 0
+fi
+
+mkdir -p "$app" "$service/Contents"
+install -m 755 "$here/summarize-aloud" "$app/summarize-aloud"
+install -m 644 "$speak" "$app/speak.js"
+install -m 644 "$here/Summarize aloud.workflow/Contents/"* "$service/Contents/"
+refresh
+echo 'Installed. Select text in any app, right-click, then Services > Summarize aloud.'

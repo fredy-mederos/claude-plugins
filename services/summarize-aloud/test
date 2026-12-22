@@ -1,0 +1,87 @@
+#!/bin/bash
+# Tests summarize-aloud silently, with a stand-in for claude, installed into a
+# throwaway home folder.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+home=$(mktemp -d)
+trap 'pkill -f "$home"; rm -rf "$home"' EXIT
+root=$home/cache
+failures=0
+
+HOME=$home "$here/install" > /dev/null
+app="$home/Library/Application Support/talkback/summarize-aloud/summarize-aloud"
+
+# The stand-in saves what it was sent, then answers with $home/answer, exiting $home/code.
+cat > "$home/claude" <<FAKE
+#!/bin/bash
+cat > "$home/sent"
+printf '%s\n' "\$@" > "$home/args"
+sleep "\$(cat "$home/delay")"
+cat "$home/answer"
+exit "\$(cat "$home/code")"
+FAKE
+chmod +x "$home/claude"
+
+reset() { rm -rf "$root" "$home/sent" "$home/args"; echo 0 > "$home/delay"; echo 0 > "$home/code"; printf '<topic>About the move:</topic>\n<summary>We move in March.</summary>\n' > "$home/answer"; }
+# As macOS runs a service: almost no environment.
+aloud() { env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SUMMARIZE_ALOUD_CLAUDE="${fake-$home/claude}" SUMMARIZE_ALOUD_ROOT="$root" SUMMARIZE_ALOUD_DRY="${dry:-0.2}" SUMMARIZE_ALOUD_MIC="${mic:-false}" SUMMARIZE_ALOUD_WAIT="${wait:-}" "$app"; }
+settle() { for _ in $(seq 80); do [[ -f $root/summarize-aloud.running ]] || return 0; sleep 0.1; done; }
+spoken() { grep -c 'speaking' "$root/talkback.log" 2>/dev/null || true; }
+check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; failures=$((failures + 1)); sed 's/^/      /' "$root/talkback.log" 2>/dev/null; fi; }
+
+reset; echo 'A long text, with "quotes", $HOME, `ticks` and ñandú.' | aloud; settle
+check 'speaks the summary, not the topic line' 'grep -q "speaking: \"We move in March.\"" "$root/talkback.log"'
+check 'sends the text untouched' 'grep -qF "with \"quotes\", \$HOME, \`ticks\` and ñandú." "$home/sent"'
+check 'gives claude no tools, in safe mode' 'grep -qx -- --safe-mode "$home/args" && grep -A1 -x -- --tools "$home/args" | tail -1 | grep -qx ""'
+
+reset; echo 'Hola equipo, hemos decidido retrasar el lanzamiento hasta enero.' | aloud; settle
+check "asks for the text's own language" 'grep -q "Write in Spanish" "$home/args"'
+
+reset; mkdir -p "$root"; echo "{\"thread\":\"other\",\"at\":$(date +%s)}" > "$root/last.json"; echo text | aloud; settle
+check 'names the topic after another thread' 'grep -q "Also, about the move: We move in March." "$root/talkback.log"'
+
+reset; printf 'No tags here.\nTwo lines.\n' > "$home/answer"; echo text | aloud; settle
+check 'speaks all of an answer without tags' 'grep -q "speaking: \"No tags here. Two lines.\"" "$root/talkback.log"'
+
+reset; first=$(id -F | cut -d' ' -f1); echo "<summary>$first, el arreglo está listo: PR 8123 (#8123) and ABC-4821 are in version 2.16.</summary>" > "$home/answer"; echo text | aloud; settle
+check 'leaves out your name and IDs' 'grep -q "speaking: \"El arreglo está listo: PR and are in version 2.16.\"" "$root/talkback.log"'
+
+reset; printf ' \n\t\n' | aloud
+check 'ignores an empty selection' '[[ ! -e $home/sent && ! -e $root/summarize-aloud.running ]]'
+
+reset; dry=20; echo same | aloud; sleep 2; echo same | aloud; sleep 0.5
+check 'the same text again stops it' '[[ $(spoken) == 1 && ! -e $root/summarize-aloud.running ]] && ! pgrep -f "$home" > /dev/null'
+
+reset; echo 20 > "$home/delay"; echo same | aloud; sleep 0.7; echo same | aloud; sleep 0.5
+check 'stops while still summarizing' '[[ $(spoken) == 0 ]] && ! pgrep -f "$home" > /dev/null'
+
+reset; echo first | aloud; sleep 2; dry=0.2; echo second | aloud; settle
+check 'another text replaces the first' '[[ $(spoken) == 2 ]] && grep -q second "$home/sent"'
+
+reset; mkdir -p "$root"; touch "$root/mic"; echo text | mic=true wait=1 aloud; settle
+check 'shows the summary when the mic stays busy' '[[ $(spoken) == 0 ]] && grep -q "shown as a notification" "$root/talkback.log"'
+
+reset; sleep 60 & other=$!; mkdir -p "$root"; echo "$other abc" > "$root/summarize-aloud.running"; echo text | aloud; settle
+check 'never stops a program that is not its own' 'kill -0 $other 2>/dev/null'
+kill $other; wait $other 2>/dev/null
+
+reset; echo 1 > "$home/code"; echo 'Not logged in · Please run /login' > "$home/answer"; echo text | aloud; settle
+check 'says when Claude is signed out' 'grep -q "signed out" "$root/talkback.log"'
+
+reset; echo 1 > "$home/code"; echo "You've hit your session limit" > "$home/answer"; echo text | aloud; settle
+check 'says when the usage limit is reached' 'grep -q "usage limit" "$root/talkback.log"'
+
+reset; echo 1 > "$home/code"; echo boom > "$home/answer"; echo text | aloud; settle
+check 'says when it failed' "grep -q \"couldn't summarize\" \"\$root/talkback.log\""
+
+reset; perl -e 'print "word " x 40000' | aloud; settle
+check 'cuts a huge text and has it said' '(( $(wc -c < "$home/sent") < 101000 )) && grep -q "only the first part" "$home/args"'
+
+reset; fake=/nonexistent aloud <<< text; settle
+if ls /opt/homebrew/bin/claude /usr/local/bin/claude > /dev/null 2>&1; then echo 'skip  says when Claude Code is missing (it is in a shared folder)'
+else check 'says when Claude Code is missing' 'grep -q "installed on this Mac" "$root/talkback.log"'; fi
+
+HOME=$home "$here/install" --uninstall > /dev/null
+check 'uninstalls cleanly' '[[ ! -e $app && ! -e "$home/Library/Services/Summarize aloud.workflow" ]]'
+
+echo; (( failures == 0 )) && echo 'All passed.' || { echo "$failures failed."; exit 1; }

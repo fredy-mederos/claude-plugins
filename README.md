@@ -17,6 +17,12 @@ Animated themes for the Claude desktop app. Each theme is its own plugin in `the
 
 Plugins install the same way as themes: swap in `talkback` below. A plugin isn't a theme, so it runs alongside whichever theme you have on.
 
+## Mac services
+
+| Service | What it does |
+| --- | --- |
+| [Summarize aloud](services/summarize-aloud/) | Select a text in any app, right-click, **Services → Summarize aloud**, and hear a short summary in talkback's voice. Installed with its own script, not as a plugin. |
+
 ## Install a theme
 
 At the prompt of a Claude Code terminal session:
