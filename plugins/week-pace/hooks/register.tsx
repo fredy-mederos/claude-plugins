@@ -89,6 +89,28 @@ export const register: Register = on => {
     const width = columns >= 80 ? 24 : columns >= 50 ? 14 : 8
     const { Box, Text } = $.ui.resolve(e)
 
+    // The desktop app's own usage bars paint with these two keys.
+    const isDesktop = e.surface === 'desktop'
+    const fill = isDesktop ? 'rate_limit_fill' : COLOR.under
+    const track = isDesktop ? 'rate_limit_empty' : 'promptBorder'
+
+    // Only a border rounds a Box, so it wears one of its own colour. Its least
+    // width is about its height: a little use is a dot, as in the app.
+    const pill = (color: string, length: string) => (
+      <Box
+        position="absolute"
+        left={0}
+        top={0.35}
+        width={length}
+        minWidth={0.9}
+        height={0.3}
+        padding={0}
+        borderStyle="round"
+        borderColor={color}
+        backgroundColor={color}
+      />
+    )
+
     // The terminal draws whole cells, so its thin line is made of characters;
     // elsewhere a Box can be a fraction of a row high.
     const line = (p: Pace) =>
@@ -105,17 +127,16 @@ export const register: Register = on => {
           ))}
         </Box>
       ) : (
-        <Box width={width} height={1} alignItems="center">
-          <Box width="100%" height={0.2} backgroundColor="promptBorder">
-            <Box width={`${Math.round(p.used)}%`} height={0.2} backgroundColor={COLOR[p.status]} />
-          </Box>
+        <Box width={width} height={1}>
+          {pill(track, '100%')}
+          {p.used > 0 ? pill(p.status === 'under' ? fill : COLOR[p.status], `${Math.round(p.used)}%`) : null}
           {p.expected === null ? null : (
             <Box
               position="absolute"
               left={(p.expected / 100) * (width - 0.25)}
-              top={0.2}
+              top={0.1}
               width={0.25}
-              height={0.6}
+              height={0.8}
               backgroundColor="text"
             />
           )}
