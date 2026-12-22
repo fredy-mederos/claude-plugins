@@ -11,7 +11,7 @@ import type { Cell, Pace, Status } from './pace'
 //
 // The fill is what you've used; the │ is where you'd be if you spent the limit
 // evenly over the window (how much of it has gone by). The fill's colour says
-// the same: blue up to the mark, orange past it, red far past it.
+// the same: green up to the mark, orange past it, red far past it.
 //
 // Data: session.measure hands the rate-limit windows after each turn. The last
 // readings live in $.store so a new session shows them at once, and a
@@ -32,8 +32,8 @@ const readings = atom({ plugin: 'week-pace', key: 'readings' } as const, NONE)
 const tick = atom({ plugin: 'week-pace', key: 'tick' } as const, 0)
 
 const GLYPH: Record<Cell, string> = { fill: '━', track: '─', mark: '│' }
-const COLOR: Record<Status, 'suggestion' | 'warning' | 'error'> = {
-  under: 'suggestion',
+const COLOR: Record<Status, 'success' | 'warning' | 'error'> = {
+  under: 'success',
   over: 'warning',
   farOver: 'error',
 }
@@ -89,11 +89,6 @@ export const register: Register = on => {
     const width = columns >= 80 ? 24 : columns >= 50 ? 14 : 8
     const { Box, Text } = $.ui.resolve(e)
 
-    // The desktop app's own usage bars paint with these two keys.
-    const isDesktop = e.surface === 'desktop'
-    const fill = isDesktop ? 'rate_limit_fill' : COLOR.under
-    const track = isDesktop ? 'rate_limit_empty' : 'promptBorder'
-
     // Only a border rounds a Box, so it wears one of its own colour. Its least
     // width is about its height: a little use is a dot, as in the app.
     const pill = (color: string, length: string) => (
@@ -128,8 +123,8 @@ export const register: Register = on => {
         </Box>
       ) : (
         <Box width={width} height={1}>
-          {pill(track, '100%')}
-          {p.used > 0 ? pill(p.status === 'under' ? fill : COLOR[p.status], `${Math.round(p.used)}%`) : null}
+          {pill('promptBorder', '100%')}
+          {p.used > 0 ? pill(COLOR[p.status], `${Math.round(p.used)}%`) : null}
           {p.expected === null ? null : (
             <Box
               position="absolute"
